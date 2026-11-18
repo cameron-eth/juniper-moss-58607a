@@ -28,7 +28,11 @@ export function startPipeline(){
   finally{setTimeout(()=>run(lane),worked?50:2000);}
  };
  // Bounded concurrency shares the same persistent request limits and cache.
- for(const lane of ['priority','discovery','enrichment'])run(lane);
+ // SLEEPER_DISCOVERY_PAUSED=1 stops finding new leagues so the discovered backlog can drain;
+ // lookups (priority) and imports (enrichment) keep running.
+ const lanes=['priority','discovery','enrichment'].filter(l=>l!=='discovery'||process.env.SLEEPER_DISCOVERY_PAUSED!=='1');
+ if(lanes.length<3)console.log('Discovery paused (SLEEPER_DISCOVERY_PAUSED=1)');
+ for(const lane of lanes)run(lane);
  const feed=async()=>{try{await feedEnrichment();}catch(e){console.error('Enrichment feeder:',e.message);}finally{setTimeout(feed,15000);}};feed();
  const publish=async()=>{if(dirty&&!computing){dirty=false;computing=true;try{await compute();}catch(e){dirty=true;console.error('Ranking computation:',e.message);}finally{computing=false;}}setTimeout(publish,Math.max(120000,Number(process.env.RANKING_REFRESH_MS)||900000));};publish();
 }
