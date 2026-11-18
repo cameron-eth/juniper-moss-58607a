@@ -22,7 +22,7 @@ async function writeRemote(table,records){
  if(compact()&&!servingTables.has(table))return;
  if(compact())records=records.map(r=>servingRecord(table,r));
  if(!columns.has(table)){
-  const {rows:list}=await remote.query("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=$1 ORDER BY ordinal_position",[table]);
+  const {rows:list}=await remote.query("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=$1 ORDER BY ordinal_position",[table]);
   columns.set(table,list.map(c=>c.column_name));
  }
  const updates=columns.get(table).filter(c=>!tables[table].includes(c)).map(c=>`"${c}"=excluded."${c}"`).join(',');
