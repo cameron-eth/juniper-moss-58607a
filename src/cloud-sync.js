@@ -1,0 +1,173 @@
+import {rankingComputationActive} from './service.js';
+import {selectBatch,transferBatch} from './sync-batch.js';
+import {createHash} from 'node:crypto';
+import {servingTables,servingRecord} from './cloud-records.js';
+import pg from 'pg';
+import {postgresOptions} from './postgres.js';
+import {database,rows} from './db.js';
+import {requestLookup} from './lookup.js';
+import {rankingMeta} from './ranking-store.js';
+const tables={
+ managers:['id'],leagues:['id'],memberships:['league_id','roster_id'],games:['id'],
+ week_sync:['league_id','week'],weekly_scores:['league_id','week','roster_id'],brackets:['league_id'],
+ league_users:['league_id','manager_id'],jobs:['id'],league_ranking_rows:['run_id','league_id'],ranking_rows:['run_id','cohort','manager_id'],app_state:['key']
+};
+let remote,initialized=false,busy=false,lastCountsAt=0;
+const snapshotTables=new Set(["ranking_rows","league_ranking_rows","app_state"]);
+const columns=new Map();
+const compact=()=>process.env.CLOUD_SERVING_ONLY==='1';
+async function writeRemote(table,records){
+ if(!records.length)return;
+ if(!tables[table])throw Error('Unsupported sync table');
+ if(compact()&&!servingTables.has(table))return;
+ if(compact())records=records.map(r=>servingRecord(table,r));
+ if(!columns.has(table)){
+  const {rows:list}=await remote.query("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=$1 ORDER BY ordinal_position",[table]);
+  columns.set(table,list.map(c=>c.column_name));
+ }
+ const updates=columns.get(table).filter(c=>!tables[table].includes(c)).map(c=>`"${c}"=excluded."${c}"`).join(',');
+ await remote.query(`INSERT INTO ${table} SELECT * FROM jsonb_populate_recordset(NULL::${table},$1::jsonb)
+ ON CONFLICT(${tables[table].join(',')}) ${updates?'DO UPDATE SET '+updates+' WHERE to_jsonb('+table+') IS DISTINCT FROM to_jsonb(excluded)':'DO NOTHING'}`,[JSON.stringify(records)]);
+}
+async function upsert(table,records){
+ if(!records.length)return;
+ if(!tables[table])throw Error('Unsupported sync table');
+ if(compact()&&!servingTables.has(table))return;
+ // Materialize dependency records before beginning network writes. No local
+ // transaction or cursor stays open while the cloud acknowledges a batch.
+ const parentKeys={ranking_rows:['manager_id'],memberships:['manager_id'],games:['a','b'],league_users:['manager_id']};
+ const ids=[...new Set(records.flatMap(r=>(parentKeys[table]||[]).map(k=>r[k])).filter(Boolean))];
+ const managers=ids.length?await rows('SELECT * FROM managers WHERE id=ANY($1::text[])',[ids]):[];
+ const leagueIds=['memberships','games','week_sync','weekly_scores','brackets','league_users'].includes(table)?[...new Set(records.map(r=>r.league_id))]:[];
+ const leagues=leagueIds.length?await rows('SELECT * FROM leagues WHERE id=ANY($1::text[])',[leagueIds]):[];
+ for(let i=0;i<managers.length;i+=500)await writeRemote('managers',managers.slice(i,i+500));
+ for(let i=0;i<leagues.length;i+=500)await writeRemote('leagues',leagues.slice(i,i+500));
+ await writeRemote(table,records);
+}
+async function initialize(){
+ if(initialized)return;
+ const db=await database();
+ if(!remote){remote=new pg.Pool({...postgresOptions(process.env.SYNC_DATABASE_URL),max:2,connectionTimeoutMillis:10000,idleTimeoutMillis:20000,query_timeout:30000,statement_timeout:25000});remote.on('error',error=>console.error('Cloud connection interrupted:',error.message));}
+ if(!compact())await remote.query('ALTER TABLE weekly_scores ADD COLUMN IF NOT EXISTS max_points DOUBLE PRECISION');
+ await db.query('CREATE TABLE IF NOT EXISTS sync_outbox(id BIGSERIAL PRIMARY KEY,table_name TEXT NOT NULL,row_data JSONB NOT NULL)');
+ await db.query('CREATE TABLE IF NOT EXISTS sync_progress(table_name TEXT PRIMARY KEY,row_offset INT NOT NULL DEFAULT 0,complete BOOLEAN NOT NULL DEFAULT false)');
+ await db.query('ALTER TABLE sync_progress ADD COLUMN IF NOT EXISTS row_cursor JSONB');
+ await db.query('ALTER TABLE sync_progress ADD COLUMN IF NOT EXISTS source_version TEXT');
+ await db.query(`CREATE OR REPLACE FUNCTION queue_cloud_sync() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ INSERT INTO sync_outbox(table_name,row_data) VALUES(TG_TABLE_NAME,to_jsonb(NEW)); RETURN NEW; END $$`);
+ for(const table of Object.keys(tables)){
+  if(snapshotTables.has(table)||(compact()&&!servingTables.has(table))){await db.query(`DROP TRIGGER IF EXISTS ${table}_cloud_sync ON ${table}`);continue;}
+  await db.query(`INSERT INTO sync_progress(table_name) VALUES($1) ON CONFLICT DO NOTHING`,[table]);
+  const exists=await db.query('SELECT 1 FROM pg_trigger WHERE tgname=$1',[table+'_cloud_sync']);
+  if(!exists.rows.length)await db.query(`CREATE TRIGGER ${table}_cloud_sync AFTER INSERT OR UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION queue_cloud_sync()`);
+ }
+ const destination=createHash('sha256').update(process.env.SYNC_DATABASE_URL).digest('hex');
+ const previous=(await rows("SELECT value FROM app_state WHERE key='sync_destination'"))[0]?.value;
+ if(previous!==destination){
+  await db.transaction(async tx=>{
+   await tx.query('UPDATE sync_progress SET row_offset=0,row_cursor=NULL,source_version=NULL,complete=false');
+   await tx.query("INSERT INTO app_state VALUES('sync_destination',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[JSON.stringify(destination)]);
+  });
+ }
+ initialized=true;
+}
+async function processRequests(){
+ const {rows:requests}=await remote.query("SELECT * FROM lookup_requests WHERE status IN ('queued','running') ORDER BY (local_job_id IS NOT NULL),created_at LIMIT 10");
+ for(const request of requests){
+  try{
+   if(!request.local_job_id){
+    const job=await requestLookup(request.username);
+    await remote.query("UPDATE lookup_requests SET local_job_id=$2,manager_id=$3,status='running' WHERE id=$1",[request.id,job.jobId,job.managerId]);
+   }else{
+    const local=(await rows('SELECT status,created_at FROM jobs WHERE id=$1',[request.local_job_id]))[0];
+    // Do not finish the request before a ranking snapshot containing its results reaches the cloud.
+    const published=(await remote.query("SELECT value FROM app_state WHERE key='rankings'")).rows[0]?.value;
+    if(local&&local.status!=='running'&&Date.parse(published?.generatedAt)>=Date.parse(local.created_at))await remote.query('UPDATE lookup_requests SET status=$2 WHERE id=$1',[request.id,local.status]);
+   }
+  }catch(error){
+   if(error.message.includes('was not found'))await remote.query("UPDATE lookup_requests SET status='not_found' WHERE id=$1",[request.id]);
+   else throw error;
+  }
+ }
+}
+async function syncLatestRankings(deadline){
+ const meta=await rankingMeta();if(!meta.runId)return;
+ const published=(await remote.query("SELECT value FROM app_state WHERE key='rankings'")).rows[0]?.value;
+ const freshness=m=>Math.max(...['generatedAt','scoreUpdatedAt','lastProfilePublishedAt'].map(k=>Date.parse(m?.[k])||0));
+ if(freshness(meta)<freshness(published))return;
+ const version=JSON.stringify([meta.runId,meta.scoreUpdatedAt||null,meta.algorithmVersion||null,meta.lastProfilePublishedAt||null]);
+ const publishedVersion=JSON.stringify([published?.runId,published?.scoreUpdatedAt||null,published?.algorithmVersion||null,published?.lastProfilePublishedAt||null]);
+ if(version===publishedVersion&&(!compact()||published.servingComplete===true))return;
+ const db=await database();
+ for(const table of ['ranking_rows','league_ranking_rows']){
+  const name='snapshot:'+table,keys=tables[table];
+  await db.query(`INSERT INTO sync_progress(table_name,source_version) VALUES($1,$2) ON CONFLICT(table_name) DO UPDATE SET row_cursor=CASE WHEN sync_progress.source_version IS DISTINCT FROM $2 THEN NULL ELSE sync_progress.row_cursor END,complete=CASE WHEN sync_progress.source_version IS DISTINCT FROM $2 THEN false ELSE sync_progress.complete END,source_version=$2`,[name,version]);
+  let progress=(await rows('SELECT * FROM sync_progress WHERE table_name=$1',[name]))[0];
+  while(!progress.complete&&Date.now()<deadline){
+   progress=await transferBatch({keys,cursor:progress.row_cursor||progress.cursor,read:async(cursor,limit)=>{const q=selectBatch(table,keys,cursor,limit,{key:'run_id',value:meta.runId});return rows(q.sql,q.values);},push:batch=>upsert(table,batch),checkpoint:(cursor,complete)=>db.query('UPDATE sync_progress SET row_cursor=$2,complete=$3 WHERE table_name=$1',[name,JSON.stringify(cursor),complete])});
+  }
+  if(!progress.complete)return;
+ }
+ const current=await rankingMeta();
+ if(version!==JSON.stringify([current.runId,current.scoreUpdatedAt||null,current.algorithmVersion||null,current.lastProfilePublishedAt||null]))return;
+ // Switch the published pointer only after every batch is acknowledged.
+ await upsert('app_state',[{key:'rankings',value:{...meta,servingComplete:true}}]);
+ for(const table of ['ranking_rows','league_ranking_rows'])await remote.query(`DELETE FROM ${table} WHERE run_id<>$1`,[meta.runId]);
+}
+export async function syncCloud(){
+ if(!process.env.SYNC_DATABASE_URL||process.env.CLOUD_SYNC_PAUSED==='1'||process.env.VERCEL||busy||rankingComputationActive())return;
+ busy=true;
+ try{
+  await initialize();const started=Date.now(),db=await database();
+  await processRequests();
+  const size=Number((await remote.query('SELECT pg_database_size(current_database()) bytes')).rows[0].bytes);
+  if(compact()&&size>Number(process.env.CLOUD_SYNC_MAX_MB||700)*1024*1024)throw Error('Cloud sync paused: serving database exceeded its configured storage budget');
+  await processRequests();
+  await syncLatestRankings(started+40000);
+  // Initial copy is bounded and resumable. Changes during it are preserved by the outbox.
+  for(const [table,keys] of Object.entries(tables)){
+   if(snapshotTables.has(table)||(compact()&&!servingTables.has(table)))continue;
+   const progress=(await rows('SELECT * FROM sync_progress WHERE table_name=$1',[table]))[0];
+   if(progress.complete)continue;
+   let cursor=progress.row_cursor;
+   while(Date.now()-started<40000){
+    const result=await transferBatch({keys,cursor,read:async(cursor,limit)=>{const q=selectBatch(table,keys,cursor,limit);return rows(q.sql,q.values);},push:batch=>upsert(table,batch),checkpoint:(next,complete,count)=>db.query('UPDATE sync_progress SET row_cursor=$2,row_offset=row_offset+$3,complete=$4 WHERE table_name=$1',[table,JSON.stringify(next),count,complete])});
+    cursor=result.cursor;if(result.complete)break;
+   }
+   if(Date.now()-started>=40000)break;
+  }
+  // Replay in commit order. Delete only successfully acknowledged batches.
+  while(Date.now()-started<50000){
+   const pending=await rows('SELECT * FROM sync_outbox ORDER BY id LIMIT 500');
+   if(!pending.length)break;
+   const grouped=new Map();
+   for(const item of pending){if(!grouped.has(item.table_name))grouped.set(item.table_name,[]);grouped.get(item.table_name).push(item);}
+   for(const [table,batch] of grouped){
+    if(tables[table]&&!snapshotTables.has(table)&&(!compact()||servingTables.has(table))){
+     const dedup=new Map(batch.map(r=>[JSON.stringify(tables[table].map(k=>r.row_data[k])),r.row_data]));
+     await upsert(table,[...dedup.values()]);
+    }
+    await db.query('DELETE FROM sync_outbox WHERE id=ANY($1::bigint[])',[batch.map(r=>r.id)]);
+   }
+  }
+  // Totals are a separate, infrequent read; failure must not block batch delivery.
+  if(Date.now()-lastCountsAt>300000){
+   try{
+    const counts=(await remote.query(`SELECT (SELECT count(*)::int FROM managers) managers,(SELECT count(*)::int FROM leagues) leagues,(SELECT count(*)::int FROM games) games,(SELECT count(*)::int FROM leagues WHERE coverage='pending') pending_leagues`)).rows[0];
+    const meta=(await remote.query("SELECT value FROM app_state WHERE key='rankings'")).rows[0]?.value;
+    if(compact())counts.games=(await rows('SELECT count(*)::int n FROM games'))[0].n;
+    await upsert('app_state',[{key:'overview',value:{counts,jobs:[],generatedAt:meta?.generatedAt,cohorts:Object.keys(meta?.counts||{}),demo:false,storageMode:compact()?'serving-only':'full',syncedAt:new Date().toISOString()}}]);
+    lastCountsAt=Date.now();
+   }catch(error){console.error('Sync totals refresh deferred:',error.message);}
+  }
+  await processRequests();
+  await remote.query(`INSERT INTO app_state VALUES('sync_health',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,[JSON.stringify({lastSuccessAt:new Date().toISOString()})]);
+  const pending=(await rows('SELECT 1 FROM sync_progress WHERE NOT complete AND table_name=ANY($1::text[]) LIMIT 1',[[...(compact()?[...servingTables]:Object.keys(tables)).filter(t=>!snapshotTables.has(t)),'snapshot:ranking_rows','snapshot:league_ranking_rows']])).length;
+  return pending>0;
+ }finally{busy=false;}
+}
+export function startCloudSync(){
+ if(!process.env.SYNC_DATABASE_URL)return;
+ const tick=async()=>{let pending=false;try{pending=await syncCloud();}catch(error){console.error('Cloud sync failed:',error.message);}finally{setTimeout(tick,pending?1000:60000);}};
+ tick();
+}

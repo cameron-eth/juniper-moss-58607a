@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "express",
+  "cleanUrls": true,
+  "redirects": [
+    {
+      "source": "/annual",
+      "destination": "/rankings",
+      "permanent": true
+    }
+  ]
+}

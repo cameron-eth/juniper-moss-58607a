@@ -1,0 +1,25 @@
+{
+  "name": "sleeper-rank",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "worker": "node src/worker.js",
+    "demo": "node src/demo.js",
+    "test": "node --test",
+    "evaluate": "node src/evaluate.js",
+    "crawl": "node src/crawl.js",
+    "build": "node scripts/build.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.3.14",
+    "@vercel/analytics": "^2.0.1",
+    "express": "^5.1.0",
+    "pg": "^8.16.3",
+    "zod": "^4.1.12"
+  }
+}

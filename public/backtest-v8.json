@@ -1,0 +1,24 @@
+{
+  "generatedAt": "2026-10-26T21:12:57.800Z",
+  "candidate": "career-v8",
+  "baseline": "career-v7",
+  "protocol": "Freeze all inputs before each held-out season. Score the same pairs with complete MaxPF evidence in candidate and baselines. Predict the higher next-season matchup score; ties receive half credit. No fitting or calibration.",
+  "windows": [],
+  "summary": {
+    "pairedGames": 0,
+    "totalHoldoutGames": 0,
+    "coveragePct": 0,
+    "candidateAccuracy": null,
+    "previousAccuracy": null,
+    "winPercentageAccuracy": null,
+    "allPlayAccuracy": null,
+    "chanceAccuracy": 0.5
+  },
+  "limitations": [
+    "Imported history is incomplete and not a random sample of Sleeper users.",
+    "Repeated managers and leagues make games dependent; matchup accuracy is a noisy proxy for managerial skill.",
+    "Coverage is conditional on complete lineup and scoring metadata; low coverage cannot establish broad superiority.",
+    "Score anchors are product conventions, not calibrated win probabilities."
+  ],
+  "decision": "Insufficient paired holdout coverage to claim predictive improvement."
+}

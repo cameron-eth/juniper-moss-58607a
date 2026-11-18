@@ -1,0 +1,71 @@
+{
+  "version": "career-v6",
+  "weights": {
+    "redraft": {
+      "winning": 30,
+      "scoring": 40,
+      "schedule": 20,
+      "championships": 10
+    },
+    "dynasty": {
+      "winning": 40,
+      "scoring": 30,
+      "schedule": 20,
+      "championships": 10
+    }
+  },
+  "scoreAnchors": [
+    [
+      0,
+      0
+    ],
+    [
+      20,
+      35
+    ],
+    [
+      35,
+      65
+    ],
+    [
+      45,
+      80
+    ],
+    [
+      55,
+      88
+    ],
+    [
+      70,
+      95
+    ],
+    [
+      85,
+      98
+    ],
+    [
+      100,
+      99.9
+    ]
+  ],
+  "coreEvidence": {
+    "minimumRatedGames": 13,
+    "minimumCompleteScoringWeeks": 13,
+    "minimumKnownCoverage": 0.8
+  },
+  "qualification": {
+    "redraftGames": 26,
+    "dynasty": "One full completed league-season"
+  },
+  "unrankedScoreCap": 30,
+  "achievements": "Championship rate contributes 10%: verified titles / known completed league-seasons. Unknown brackets earn no title credit. Separate achievement index includes playoffs.",
+  "confidence": "Separate descriptive evidence index; no performance effect",
+  "leagueRanking": {
+    "version": "league-v2",
+    "minimumEligibleLeagues": 5,
+    "minimumObservedWeeks": 6,
+    "minimumTeamCoverage": 0.8
+  },
+  "validation": null,
+  "status": "experimental"
+}

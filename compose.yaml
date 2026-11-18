@@ -1,0 +1,13 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: sleeper_rank
+      POSTGRES_USER: sleeper
+      POSTGRES_PASSWORD: local-development-only
+    ports:
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - sleeper-data:/var/lib/postgresql/data
+volumes:
+  sleeper-data:

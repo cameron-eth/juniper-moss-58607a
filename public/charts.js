@@ -1,0 +1,18 @@
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const colors=['#2463b5','#85968b','#df7958','#0ba480','#08785e','#2475d9','#b78a21','#ba4c89','#65845b','#596b94'];
+const labelsV8={winning:'Winning',quality:'Quality wins',schedule:'Schedule-adjusted performance',scoring:'Normalized scoring',lineup:'MaxPF efficiency',consistency:'Consistency',league:'League strength',championships:'Championships',playoffs:'Playoff appearances',margin:'Scoring margin',pfpa:'PF / PA'};
+const labelsV7={...labelsV8,schedule:'Opponents',scoring:'All-play performance'};
+function emptyChart(title,copy){return `<div class="empty-chart"><strong>${title}</strong><p>${copy}</p></div>`;}
+const metric=(m,key)=>key==='scoring'?m.breakdown.find(b=>b.key==='scoring')?.value||0:m[key];
+export function charts(chartManagers){
+ if(!chartManagers.some(m=>m.rank!=null)){$('#bar-chart').innerHTML=emptyChart('A clearer ranking starts with real results.','Redraft / Keeper rankings require 26 games across leagues and seasons. Dynasty requires one full completed league season. Complete core matchup evidence is also required. Search your name to view your progress.');$('#stack-chart').innerHTML=emptyChart('Every point, accounted for.','Each manager’s score will show the contribution of all metrics.');return;}
+ const key=$('#chart-metric').value,top=chartManagers.filter(m=>m.rank!=null).sort((a,b)=>metric(b,key)-metric(a,key)).slice(0,10).reverse();
+ const width=1000,height=350,x0=50,x1=980,y0=20,y1=270,step=(x1-x0)/top.length;
+ let svg=`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Top managers by ${esc(key)}">`;
+ for(let n=0;n<=100;n+=20){const y=y1-n/100*(y1-y0);svg+=`<line x1="${x0}" y1="${y}" x2="${x1}" y2="${y}" stroke="#deddd9" stroke-dasharray="2 5"/><text x="36" y="${y+4}" text-anchor="end" font-size="11" fill="#90908c">${n}</text>`;}
+ top.forEach((m,i)=>{const x=x0+i*step+step*.18,w=step*.64,v=metric(m,key),y=y1-v/100*(y1-y0);svg+=`<g data-manager="${esc(m.id)}" role="button" tabindex="0" aria-label="View ${esc(m.username)}"><rect x="${x}" y="${y}" width="${w}" height="${y1-y}" fill="${colors[i%colors.length]}"/><text x="${x+w/2}" y="${y-10}" text-anchor="middle" font-size="17" fill="#222">${v.toFixed(1)}</text><text x="${x+w/2}" y="296" text-anchor="middle" font-size="10" fill="#888">${esc(m.username.length>14?m.username.slice(0,12)+'…':m.username)}</text><title>${esc(m.username)}: ${v.toFixed(1)}</title></g>`;});$('#bar-chart').innerHTML=svg+'</svg>';
+ let stack='<svg viewBox="0 0 500 290" role="img" aria-label="Raw metric contributions for leading managers">';
+ [0,25,50,75,100].forEach(v=>{const x=125+v*3.15;stack+=`<line x1="${x}" x2="${x}" y1="15" y2="245" stroke="#e4e2df"/><text x="${x}" y="267" text-anchor="middle" font-size="10" fill="#999">${v}</text>`;});
+ chartManagers.filter(m=>m.rank!=null).slice(0,5).forEach((m,i)=>{let x=125;const y=24+i*45;stack+=`<g data-manager="${esc(m.id)}" role="button" tabindex="0" aria-label="View ${esc(m.username)}"><text x="113" y="${y+19}" text-anchor="end" font-size="10" fill="#777">${esc(m.username.slice(0,15))}</text>`;m.breakdown.forEach((b,k)=>{const w=b.contribution*3.15;stack+=`<rect x="${x}" y="${y}" width="${w}" height="27" fill="${colors[k]}"><title>${(m.scoreVersion==='career-v8'?labelsV8:labelsV7)[b.key]}: ${(b.contribution??0).toFixed(2)} points</title></rect>`;x+=w;});stack+=`<text x="${x+7}" y="${y+19}" font-size="12">${m.rawIndex?.toFixed(1)??m.score}</text></g>`;});$('#stack-chart').innerHTML=stack+'</svg>';
+}

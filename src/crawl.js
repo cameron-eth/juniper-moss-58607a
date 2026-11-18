@@ -1,0 +1,12 @@
+import {startJob} from './ingest.js';
+import {database,rows} from './db.js';
+const seed=process.argv[2];
+if(!seed)throw new Error('Usage: npm run crawl -- <username> [season]');
+if(!/^[a-zA-Z0-9_-]{1,80}$/.test(seed))throw new Error('Invalid username');
+const season=Number(process.argv[3]||new Date().getFullYear()-1);
+if(!Number.isInteger(season)||season<2017||season>new Date().getFullYear())throw new Error('Invalid season');
+const db=await database();
+if((await rows("SELECT id FROM managers WHERE id LIKE 'demo-%' LIMIT 1")).length)throw new Error('Use a live database, not the synthetic demo');
+const id=await startJob(seed,{seasons:[season],depth:100,maxUsers:2000000,maxLeagues:2000000,discoveryOnly:true,refresh:false});
+console.log(JSON.stringify({id,seed,season,target:2000000,mode:'Discovery only; no matchup downloads',requestsPerMinute:process.env.SLEEPER_REQUESTS_PER_MINUTE||60}));
+await db.close();

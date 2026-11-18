@@ -1,0 +1,10 @@
+data
+.env*
+.vercel
+.git
+test
+*.log
+README.md
+compose.yaml
+
+backups/
