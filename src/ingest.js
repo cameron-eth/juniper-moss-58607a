@@ -22,13 +22,12 @@ export async function startJob(seed,config) {
   });
   return job.id;
 }
-export async function workOne({preferDiscovery=false,preferRefresh=false,lane=null,preferKind=null}={}) {
+export async function workOne({preferDiscovery=false,lane=null,preferKind=null}={}) {
   const db=await database();
   const jobs=await rows(`SELECT id FROM jobs WHERE status='running'
-   AND ($1::text IS NULL OR (CASE WHEN config->>'lookupName' IS NOT NULL THEN 'priority' WHEN config->>'discoveryOnly'='true' THEN 'discovery' WHEN config->>'refresh'='true' THEN 'refresh' ELSE 'enrichment' END)=$1)
-   ORDER BY CASE WHEN $3 AND config->>'refresh'='true' THEN 0 WHEN $3 THEN 1 ELSE 0 END,
-   CASE WHEN $2 AND config->>'discoveryOnly'='true' THEN 0 WHEN $2 THEN 1 ELSE 0 END,
-   CASE WHEN config->>'lookupName' IS NOT NULL THEN 0 ELSE 1 END,created_at,id`,[lane,preferDiscovery,preferRefresh]);
+   AND ($1::text IS NULL OR (CASE WHEN config->>'lookupName' IS NOT NULL THEN 'priority' WHEN config->>'discoveryOnly'='true' THEN 'discovery' ELSE 'enrichment' END)=$1)
+   ORDER BY CASE WHEN $2 AND config->>'discoveryOnly'='true' THEN 0 WHEN $2 THEN 1 ELSE 0 END,
+   CASE WHEN config->>'lookupName' IS NOT NULL THEN 0 ELSE 1 END,created_at,id`,[lane,preferDiscovery]);
   let claimed=[];
   for(const job of jobs){
    for(const kind of preferKind?[preferKind,null]:[null]){
@@ -85,7 +84,7 @@ export async function workOne({preferDiscovery=false,preferRefresh=false,lane=nu
           });
         }
       }
-      const users=await sleeper(`league/${t.entity}/users`,{refresh:job.config.refresh});
+      const users=await sleeper(`league/${t.entity}/users`);
       if(!Array.isArray(users)) throw new Error('Invalid participants response');
       await putManagers(users);
       await db.query(`INSERT INTO league_users SELECT $1,value FROM jsonb_array_elements_text($2::jsonb) ON CONFLICT DO NOTHING`,[t.entity,JSON.stringify(users.filter(u=>u.user_id).map(u=>String(u.user_id)))]);
@@ -95,7 +94,7 @@ export async function workOne({preferDiscovery=false,preferRefresh=false,lane=nu
       if(job.config.discoveryOnly) {
         await db.query("UPDATE leagues SET coverage=CASE WHEN coverage='pending' THEN 'participants discovered' ELSE coverage END,synced_at=now() WHERE id=$1",[t.entity]);
       } else {
-      const rosters=await sleeper(`league/${t.entity}/rosters`,{refresh:job.config.refresh});
+      const rosters=await sleeper(`league/${t.entity}/rosters`);
       if(!Array.isArray(rosters))throw new Error('Invalid rosters response');
       const ids=new Set(users.map(u=>String(u.user_id))), owners=new Map();
       for(const r of rosters) {
@@ -107,26 +106,20 @@ export async function workOne({preferDiscovery=false,preferRefresh=false,lane=nu
       }
       if(league.eligible) {
         const state=await sleeper('state/nfl');
-        const allWeeks=completedRegularWeeks(league.raw,state);
-        const selectedWeeks=job.config.refreshWeeks?allWeeks.slice(-job.config.refreshWeeks):allWeeks;
-        let players=null;
-        for(const week of selectedWeeks) {
+        for(const week of completedRegularWeeks(league.raw,state)) {
           if(!job.config.refresh && (await rows('SELECT week FROM week_sync WHERE league_id=$1 AND week=$2',[t.entity,week])).length) continue;
           const entries=await sleeper(`league/${t.entity}/matchups/${week}`,{refresh:job.config.refresh});
           if(!Array.isArray(entries)||!entries.length) throw new Error(`Missing matchup data for week ${week}`);
-          if(entries.length!==rosters.length||new Set(entries.map(e=>e.roster_id)).size!==rosters.length)throw new Error(`Incomplete matchup data for week ${week}`);
-          if(players===null&&entries.some(e=>e.players_points))players=await sleeper('players/nfl');
           const games=pairMatchups(entries,owners);
           await db.transaction(async tx=>{
-            await tx.query('DELETE FROM weekly_scores WHERE league_id=$1 AND week=$2',[t.entity,week]);
-            await storeWeeklyScores(tx,t.entity,week,entries,owners,{slots:league.raw.roster_positions,players});
+            await storeWeeklyScores(tx,t.entity,week,entries,owners);
             await tx.query('DELETE FROM games WHERE league_id=$1 AND week=$2',[t.entity,week]);
             for(const g of games) await tx.query(`INSERT INTO games(id,league_id,season,week,a,b,points_a,points_b,phase,cohort)
               VALUES($1,$2,$3,$4,$5,$6,$7,$8,'regular',$9)`,[`${t.entity}:${week}:${g.id}`,t.entity,league.season,week,g.a,g.b,g.points_a,g.points_b,league.cohort]);
             await tx.query('INSERT INTO week_sync VALUES($1,$2) ON CONFLICT DO NOTHING',[t.entity,week]);
           });
         }
-        const bracket=await sleeper(`league/${t.entity}/winners_bracket`,{refresh:job.config.refresh});
+        const bracket=await sleeper(`league/${t.entity}/winners_bracket`);
         if(Array.isArray(bracket)) await db.query('INSERT INTO brackets VALUES($1,$2) ON CONFLICT(league_id) DO UPDATE SET raw=excluded.raw',[t.entity,JSON.stringify(bracket)]);
       }
       await db.query('UPDATE leagues SET coverage=$2,synced_at=now() WHERE id=$1',[t.entity,league.eligible?(owners.size===rosters.length?'regular-season observed':'partial ownership'):'excluded']);

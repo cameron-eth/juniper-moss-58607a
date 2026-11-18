@@ -2,7 +2,7 @@ import {creators} from './creators.js';
 import {readRankingActivity} from './ranking-activity.js';
 import {reweightSnapshot} from './reweight-history.js';
 import {annualStandings} from './annual.js';
-import {startPipeline,feedRefresh} from './pipeline.js';
+import {startPipeline} from './pipeline.js';
 import {sleeper} from './sleeper.js';
 import {fileURLToPath} from 'node:url';
 import {apiRateLimit,publicApi,publicCors} from './public-api.js';
@@ -161,8 +161,8 @@ const port=Number(process.env.PORT)||3000;
 app.listen(port,process.env.HOST||'127.0.0.1',()=>console.log(`Sleeper Rank: http://localhost:${port}`));
 if(!process.env.EXTERNAL_WORKER && process.env.SLEEPER_SPLIT_BUDGET==='1'){startPipeline();}
 else if(!process.env.EXTERNAL_WORKER) {
-  let dirty=false,lastComputed=0,lastRefreshFeed=0,workerTurns=0;
-  const tick=async()=>{try{if(Date.now()-lastRefreshFeed>900000){await feedRefresh();lastRefreshFeed=Date.now();}const turn=workerTurns++;const worked=await workOne({preferDiscovery:turn%5===0,preferRefresh:turn%5===1});if(worked&&!worked.discoveryOnly)dirty=true;if(dirty&&Date.now()-lastComputed>30000){await compute();dirty=false;lastComputed=Date.now();}}catch(e){console.error(e.message);}finally{setTimeout(tick,100);}};
+  let dirty=false,lastComputed=0,workerTurns=0;
+  const tick=async()=>{try{const worked=await workOne({preferDiscovery:workerTurns++%5===0});if(worked&&!worked.discoveryOnly)dirty=true;if(dirty&&Date.now()-lastComputed>30000){await compute();dirty=false;lastComputed=Date.now();}}catch(e){console.error(e.message);}finally{setTimeout(tick,100);}};
   tick();
 }
 

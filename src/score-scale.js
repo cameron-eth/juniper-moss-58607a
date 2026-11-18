@@ -2,10 +2,10 @@
 // These are explicit design anchors, not statistically fitted probabilities.
 export const SCORE_ANCHORS=[[0,0],[20,35],[35,65],[45,80],[55,88],[70,95],[85,98],[100,99.9]];
 export const DYNASTY_PERFECT_DIFFICULTY=65;
-export const ALGORITHM_VERSION='career-v8';
+export const ALGORITHM_VERSION='career-v7';
 export const CAREER_WEIGHTS={
- redraft:{winning:25,scoring:35,schedule:15,lineup:20,championships:5},
- dynasty:{winning:25,scoring:30,schedule:15,lineup:25,championships:5}
+ redraft:{winning:30,scoring:40,schedule:20,championships:10},
+ dynasty:{winning:40,scoring:30,schedule:20,championships:10}
 };
 export const CORE_COVERAGE_MINIMUM=0.8;
 export const MIN_CORE_GAMES=13;

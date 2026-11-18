@@ -3,7 +3,6 @@ import {allPlayRecord,allPlayRecords} from './all-play.js';
 import {careerMetrics} from './career-metrics.js';
 import {expected} from './rating.js';
 import {CAREER_WEIGHTS,scaleScore,ALGORITHM_VERSION,CORE_COVERAGE_MINIMUM,MIN_CORE_GAMES,historyAdjustedWinning} from './score-scale.js';
-import {normalizedScoring,scheduleAdjustedRecords,lineupEfficiency} from './skill-metrics.js';
 export const MIN_CAREER_GAMES=26;
 const mean=a=>a.length?a.reduce((s,n)=>s+n,0)/a.length:0;
 // Cross-format career aggregation is a transparent product index, not calibrated skill.
@@ -25,7 +24,6 @@ function aggregateCareer(formatResult,games,managers,leagues,memberships=[],know
  const gamesBy=new Map();for(const g of games)for(const id of [g.a,g.b]){if(!gamesBy.has(id))gamesBy.set(id,[]);gamesBy.get(id).push(g);}
  const strengths=new Map(formatResult.leagues.map(l=>[l.id,l])),bracketsBy=new Map(brackets.map(b=>[b.league_id,b]));
  const allPlays=allPlayRecords(weeklyScores),completePlays=allPlayRecords(completeScores),emptyPlay=allPlayRecord(null,[]);
- const normalized=normalizedScoring(completeScores),adjusted=scheduleAdjustedRecords(games,completeScores),efficiency=lineupEfficiency(completeScores);
  const result=[];
  for(const id of new Set([...formats.keys(),...[...records.values()].map(r=>r.manager_id)])) {
   if(managerId&&id!==managerId)continue;
@@ -41,8 +39,7 @@ function aggregateCareer(formatResult,games,managers,leagues,memberships=[],know
   const {metrics:additional,...achievements}=careerMetrics(id,gamesBy.get(id)||[],observed.map(id=>leagueMap.get(id)).filter(Boolean),membersBy.get(id)||[],observed.map(id=>bracketsBy.get(id)).filter(Boolean));
   const allPlay=allPlays.get(id)||emptyPlay,completeAllPlay=completePlays.get(id)||emptyPlay;
   const history=historyAdjustedWinning(record.wins,record.losses,record.ties);
-  const normalizedRecord=normalized.get(id),adjustedRecord=adjusted.get(id),lineupRecord=efficiency.get(id);
-  const metrics={winning:history.winningScorePct,scoring:normalizedRecord?.value??null,schedule:adjustedRecord?.value??null,lineup:lineupRecord?.value??null};
+  const metrics={winning:history.winningScorePct,scoring:completeAllPlay.allPlayWinPct,schedule:ratedGames?weighted(r=>r.breakdown.find(b=>b.key==='schedule')?.value??50):null};
   // Only verified titles earn credit. Missing brackets remain unknown in the UI.
   // Include known completed seasons in the denominator to avoid rewarding missing losses.
   const completedTitleSeasons=new Set(rs.filter(r=>{const l=leagueMap.get(r.league_id);return l?.raw?.status==='complete'||l?.season<new Date().getFullYear();}).map(r=>r.league_id));
@@ -72,20 +69,18 @@ function aggregateCareer(formatResult,games,managers,leagues,memberships=[],know
   const independentWeeks=new Set((gamesBy.get(id)||[]).map(g=>`${g.season}:${g.week}`)).size;
   const eligibleKnown=observed.filter(lid=>leagueMap.get(lid)?.eligible!==false).length;
   const evidence=evidenceSummary({ratedGames,expectedGames,completeWeeks:completeAllPlay.allPlayWeeks,independentWeeks,seasons:seasons.length,series:series.size,knownLeagues:observed.length,recordLeagues:rs.length,eligibleKnown,eligibleRecords:eligibleRecords.length,connected:fs.some(r=>r.componentSize>2&&!r.provisional)});
-  evidence.maxPfCoverage=completeAllPlay.allPlayWeeks?Math.round(100*(lineupRecord?.weeks||0)/completeAllPlay.allPlayWeeks):0;
-  const coreReady=ratedGames>=MIN_CORE_GAMES&&completeAllPlay.allPlayWeeks>=MIN_CORE_GAMES&&expectedGames>0&&ratedGames/expectedGames>=CORE_COVERAGE_MINIMUM&&completeAllPlay.allPlayWeeks/ratedGames>=CORE_COVERAGE_MINIMUM&&
-    normalizedRecord?.weeks>=MIN_CORE_GAMES&&adjustedRecord?.games>=MIN_CORE_GAMES&&lineupRecord?.weeks>=MIN_CORE_GAMES&&lineupRecord.weeks/completeAllPlay.allPlayWeeks>=CORE_COVERAGE_MINIMUM&&rawIndex!==null;
+  const coreReady=ratedGames>=MIN_CORE_GAMES&&completeAllPlay.allPlayWeeks>=MIN_CORE_GAMES&&expectedGames>0&&ratedGames/expectedGames>=CORE_COVERAGE_MINIMUM&&completeAllPlay.allPlayWeeks/ratedGames>=CORE_COVERAGE_MINIMUM&&rawIndex!==null;
   const knownCoverageReady=eligibleKnown>0&&eligibleRecords.length/eligibleKnown>=CORE_COVERAGE_MINIMUM;
   const rankEligible=qualified&&coreReady&&knownCoverageReady;
   const score=uncappedScore===null?null:rankEligible?uncappedScore:Math.min(30,uncappedScore);
   const scoreCapped=uncappedScore!==null&&score<uncappedScore;
   const provisional=evidence.confidence<75||fs.every(r=>r.provisional);
-  result.push({...identities.get(id),id,cohort:'career',...record,...history,games:count,ratedGames,score,rawIndex,scoreVersion:ALGORITHM_VERSION,championshipSeasons,championshipScoreRate:metrics.championships,achievementIndex,evidence,coreReady:coreReady&&knownCoverageReady,rankEligible,performanceAllPlayPct:completeAllPlay.allPlayWinPct,normalizedScoring:normalizedRecord?.value??null,scheduleAdjustedPerformance:adjustedRecord?.value??null,maxPfEfficiency:lineupRecord?.value??null,maxPfWeeks:lineupRecord?.weeks??0,completeScoringWeeks:completeAllPlay.allPlayWeeks,...achievements,...allPlay,uncappedScore,scoreCapped,qualified,qualificationRule:dynasty?'full-season':'26-games',completedSeasonCount:completedSeasons.length,minimumGames:dynasty?null:MIN_CAREER_GAMES,gamesRemaining:dynasty?null:Math.max(0,MIN_CAREER_GAMES-count),rank:null,percentile:null,breakdown:base.breakdown,
+  result.push({...identities.get(id),id,cohort:'career',...record,...history,games:count,ratedGames,score,rawIndex,scoreVersion:ALGORITHM_VERSION,championshipSeasons,championshipScoreRate:metrics.championships,achievementIndex,evidence,coreReady:coreReady&&knownCoverageReady,rankEligible,performanceAllPlayPct:completeAllPlay.allPlayWinPct,completeScoringWeeks:completeAllPlay.allPlayWeeks,...achievements,...allPlay,uncappedScore,scoreCapped,qualified,qualificationRule:dynasty?'full-season':'26-games',completedSeasonCount:completedSeasons.length,minimumGames:dynasty?null:MIN_CAREER_GAMES,gamesRemaining:dynasty?null:Math.max(0,MIN_CAREER_GAMES-count),rank:null,percentile:null,breakdown:base.breakdown,
    winPct:count?100*(record.wins+.5*record.ties)/count:0,qualityWins:fs.reduce((sum,r)=>sum+r.qualityWins,0),
    opponentRating:weighted(r=>r.opponentRating),averageLeagueStrength,leagueStrengths:strength,
    leagueCount:observed.length,recordLeagueCount:rs.length,ratedLeagueCount:new Set(fs.flatMap(r=>r.leagues)).size,seriesCount:series.size,
    seasons,seasonCount:seasons.length,leagues:observed,formats:fs.length,provisional,confidence:evidence.confidence,
-   reason:dynasty&&!qualified?'Unranked · One full completed dynasty season required':!dynasty&&!qualified?`Unranked · ${count}/${MIN_CAREER_GAMES} games played · ${MIN_CAREER_GAMES-count} more to qualify`:lineupRecord?.weeks<MIN_CORE_GAMES||!lineupRecord?'Unranked · MaxPF lineup evidence incomplete':(!coreReady||!knownCoverageReady)?'Unranked · Core matchup coverage incomplete':provisional?'Limited evidence; the winning component is discounted for short history':null,historyIncomplete:true,
+   reason:dynasty&&!qualified?'Unranked · One full completed dynasty season required':!dynasty&&!qualified?`Unranked · ${count}/${MIN_CAREER_GAMES} games played · ${MIN_CAREER_GAMES-count} more to qualify`:(!coreReady||!knownCoverageReady)?'Unranked · Core matchup coverage incomplete':provisional?'Limited evidence; the winning component is discounted for short history':null,historyIncomplete:true,
    totalPoints:fs.reduce((sum,r)=>sum+r.totalPoints,0),averagePoints:weighted(r=>r.averagePoints),
    recordSources:[...new Set(rs.map(r=>r.source))],seasonResults,careerConsistency:Math.max(0,avg-Math.sqrt(mean(seasonRates.map(v=>(v-avg)**2))))});
  }

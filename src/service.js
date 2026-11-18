@@ -4,7 +4,6 @@ import {publishRankings} from './ranking-store.js';
 import {database,rows} from './db.js';
 import {careerRankings} from './career.js';
 import {rate} from './rating.js';
-import {maximumLineupPoints} from './maxpf.js';
 let computing=false;
 export const rankingComputationActive=()=>computing;
 export async function compute() {
@@ -20,19 +19,6 @@ export async function compute() {
       if(!Array.isArray(week.payload))continue;
       const owners=new Map((await rows('SELECT roster_id,manager_id FROM memberships WHERE league_id=$1',[week.league_id])).map(m=>[m.roster_id,m.manager_id]));
       await storeWeeklyScores(db,week.league_id,week.week,week.payload,owners);
-    }
-    // Backfill lineup ceilings from cached player metadata without making upstream calls.
-    const playerMetadata=(await rows("SELECT payload FROM api_cache WHERE path='players/nfl'"))[0]?.payload;
-    if(playerMetadata){
-      const missing=await rows(`SELECT w.league_id,w.week,w.roster_id,c.payload,l.raw->'roster_positions' slots
-        FROM weekly_scores w JOIN leagues l ON l.id=w.league_id
-        JOIN api_cache c ON c.path='league/'||w.league_id||'/matchups/'||w.week
-        WHERE w.max_points IS NULL`);
-      for(const row of missing){
-        const entry=row.payload?.find?.(item=>item.roster_id===row.roster_id);
-        const maximum=maximumLineupPoints(entry,row.slots||[],playerMetadata);
-        if(maximum!==null)await db.query('UPDATE weekly_scores SET max_points=$4 WHERE league_id=$1 AND week=$2 AND roster_id=$3 AND max_points IS NULL',[row.league_id,row.week,row.roster_id,maximum]);
-      }
     }
     const data=await db.transaction(async tx=>({
       games:(await tx.query('SELECT * FROM games ORDER BY season,week,id')).rows,

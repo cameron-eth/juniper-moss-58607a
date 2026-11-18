@@ -1,4 +1,5 @@
 import {creatorIds,creatorFor,creatorFilter} from './creators.js';
+import {ALGORITHM_VERSION} from './score-scale.js';
 import {database,rows} from './db.js';
 export function leagueRanks(leagues){
  const groups=new Map();
@@ -37,7 +38,7 @@ export async function publishRankings(tx,result){
  }
  for(const table of ['ranking_rows','league_ranking_rows'])await tx.query(`DELETE FROM ${table} WHERE run_id<>$1`,[runId]);
  const counts=Object.fromEntries(['redraft','dynasty'].map(c=>[c,(result.career||[]).filter(m=>m.cohort===c).length]));
- await tx.query(`INSERT INTO app_state(key,value) VALUES('rankings',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,[JSON.stringify({runId,generatedAt:result.generatedAt,counts,algorithmVersion:result.algorithmVersion||result.career?.[0]?.scoreVersion||'unknown'})]);
+ await tx.query(`INSERT INTO app_state(key,value) VALUES('rankings',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,[JSON.stringify({runId,generatedAt:result.generatedAt,counts,algorithmVersion:ALGORITHM_VERSION})]);
 }
 export async function rankingMeta(){return (await rows("SELECT value FROM app_state WHERE key='rankings'"))[0]?.value||{runId:null,generatedAt:null,counts:{}};}
 export async function rankingPage({cohort='redraft',confidence='all',after='',limit=50,q='',creators=false}={}){

@@ -48,7 +48,6 @@ async function initialize(){
  if(initialized)return;
  const db=await database();
  if(!remote){remote=new pg.Pool({...postgresOptions(process.env.SYNC_DATABASE_URL),max:2,connectionTimeoutMillis:10000,idleTimeoutMillis:20000,query_timeout:30000,statement_timeout:25000});remote.on('error',error=>console.error('Cloud connection interrupted:',error.message));}
- if(!compact())await remote.query('ALTER TABLE weekly_scores ADD COLUMN IF NOT EXISTS max_points DOUBLE PRECISION');
  await db.query('CREATE TABLE IF NOT EXISTS sync_outbox(id BIGSERIAL PRIMARY KEY,table_name TEXT NOT NULL,row_data JSONB NOT NULL)');
  await db.query('CREATE TABLE IF NOT EXISTS sync_progress(table_name TEXT PRIMARY KEY,row_offset INT NOT NULL DEFAULT 0,complete BOOLEAN NOT NULL DEFAULT false)');
  await db.query('ALTER TABLE sync_progress ADD COLUMN IF NOT EXISTS row_cursor JSONB');

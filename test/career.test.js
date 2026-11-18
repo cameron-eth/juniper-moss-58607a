@@ -6,7 +6,7 @@ const managers=['a','b'].map(id=>({id,username:id}));
 function fixture({n=26,type=0,withScores=true,standings=n}={}){
  const leagues=[{id:'l',season:2024,eligible:true,cohort:type===2?'dynasty':'redraft',raw:{status:'complete',total_rosters:2,settings:{type,playoff_week_start:15,playoff_teams:2}}}];
  const games=Array.from({length:n},(_,i)=>({id:String(i),league_id:'l',cohort:leagues[0].cohort,season:2024,week:i+1,a:'a',b:'b',points_a:110,points_b:100,phase:'regular'}));
- const scores=withScores?games.flatMap(g=>[{league_id:'l',week:g.week,roster_id:1,manager_id:'a',points:110,max_points:120},{league_id:'l',week:g.week,roster_id:2,manager_id:'b',points:100,max_points:120}]):[];
+ const scores=withScores?games.flatMap(g=>[{league_id:'l',week:g.week,roster_id:1,manager_id:'a',points:110},{league_id:'l',week:g.week,roster_id:2,manager_id:'b',points:100}]):[];
  const memberships=[{league_id:'l',roster_id:1,manager_id:'a',raw:{settings:{wins:standings,losses:0,ties:0}}}];
  const evaluate=(brackets=[])=>careerRankings(rate(games,managers,leagues),games,managers,leagues,memberships,[],brackets,scores).find(r=>r.id==='a');
  return {leagues,games,scores,memberships,evaluate};
@@ -19,21 +19,13 @@ test('missing core scores never redistribute weights or publish a rank',()=>{
  assert.equal(full.rank,1);assert.equal(missing.qualified,true);assert.equal(missing.rank,null);assert.equal(missing.score,null);
  assert.deepEqual(missing.breakdown.map(x=>x.effectiveWeight),full.breakdown.map(x=>x.effectiveWeight));
 });
-test('missing MaxPF evidence withholds the candidate score instead of imputing efficiency',()=>{
- const f=fixture();f.scores.forEach(score=>delete score.max_points);
- const row=f.evaluate();
- assert.equal(row.score,null);assert.equal(row.rank,null);
- assert.equal(row.breakdown.find(part=>part.key==='lineup').value,null);
- assert.equal(row.evidence.maxPfCoverage,0);
- assert.match(row.reason,/MaxPF/);
-});
 test('partial matchup coverage withholds rank even when standings qualify',()=>{
  const r=fixture({n:13,standings:50}).evaluate();assert.equal(r.qualified,true);assert.equal(r.rankEligible,false);assert.equal(r.score,30);assert.equal(r.evidence.matchupCoverage,26);
 });
 test('verified championships increase the score without redistributing missing-data weights',()=>{
  const f=fixture();const title=f.evaluate([{league_id:'l',raw:[{p:1,t1:1,t2:2,w:1}]}]),loss=f.evaluate([{league_id:'l',raw:[{p:1,t1:1,t2:2,w:2}]}]),missing=f.evaluate();
  assert.ok(title.score>loss.score);assert.equal(loss.score,missing.score);assert.equal(title.championships,1);assert.ok(title.achievementIndex>loss.achievementIndex);assert.equal(missing.achievementIndex,null);
- assert.deepEqual(title.breakdown.map(b=>b.key),['winning','scoring','schedule','lineup','championships']);
+ assert.deepEqual(title.breakdown.map(b=>b.key),['winning','scoring','schedule','championships']);
 });
 test('dynasty needs a completed full season independently from core readiness',()=>{
  assert.equal(fixture({n:13,type:2}).evaluate().qualified,false);
@@ -71,6 +63,4 @@ test('updating a stored score matches a fresh calculation and is idempotent',asy
   for(const key of ['score','rawIndex','uncappedScore','winningScorePct','winningHistoryWeight','scoreCapped'])assert.equal(updated[key],fresh[key]);
   assert.deepEqual(reweightHistory(updated),updated);
  }
- const legacy={...fixture().evaluate(),scoreVersion:'career-v7'};
- assert.equal(reweightHistory(legacy).scoreVersion,'career-v7','reweighting never relabels an old snapshot as v8');
 });

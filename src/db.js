@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS managers (
   CREATE INDEX IF NOT EXISTS games_time ON games(season,week);
   CREATE TABLE IF NOT EXISTS weekly_scores (
     league_id TEXT REFERENCES leagues(id), week INT NOT NULL, roster_id INT NOT NULL,
-    manager_id TEXT, points DOUBLE PRECISION NOT NULL, max_points DOUBLE PRECISION, PRIMARY KEY(league_id,week,roster_id));
+    manager_id TEXT, points DOUBLE PRECISION NOT NULL, PRIMARY KEY(league_id,week,roster_id));
   CREATE TABLE IF NOT EXISTS week_sync (league_id TEXT REFERENCES leagues(id), week INT, PRIMARY KEY(league_id,week));
   CREATE TABLE IF NOT EXISTS brackets (league_id TEXT PRIMARY KEY REFERENCES leagues(id), raw JSONB NOT NULL);
   CREATE TABLE IF NOT EXISTS jobs (
@@ -68,7 +68,6 @@ CREATE TABLE IF NOT EXISTS managers (
     id TEXT PRIMARY KEY, created_at TIMESTAMPTZ DEFAULT now(), payload JSONB NOT NULL);
   `;
   for (const statement of schema.split(';').filter(s=>s.trim())) await db.query(statement);
-  await db.query('ALTER TABLE weekly_scores ADD COLUMN IF NOT EXISTS max_points DOUBLE PRECISION');
   await db.query(activitySchema);
   for(const sql of apiIndexes)await db.query(sql);
   await initializeNetwork(db);

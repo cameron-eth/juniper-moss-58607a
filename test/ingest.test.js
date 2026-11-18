@@ -1,13 +1,11 @@
 import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 process.env.DATA_DIR='memory://';
-process.env.SLEEPER_REQUESTS_PER_MINUTE='950';
 const {database,rows}=await import('../src/db.js');
 const {startJob,workOne}=await import('../src/ingest.js');
 const league={league_id:'101',name:'Fixture league',season:'2024',sport:'nfl',season_type:'regular',status:'complete',total_rosters:2,settings:{type:0,playoff_week_start:2},roster_positions:['QB'],scoring_settings:{rec:1}};
 const users=[{user_id:'1',username:'one'},{user_id:'2',username:'two'}];
 const paths=[];
-let refreshedPoints=110;
 globalThis.fetch=async url=>{
  const path=String(url).split('/v1/')[1];paths.push(path);
  let data;
@@ -21,8 +19,7 @@ globalThis.fetch=async url=>{
  else if(path==='league/101/users')data=users;
  else if(path==='league/101/rosters')data=users.map((u,i)=>({roster_id:i+1,owner_id:u.user_id}));
  else if(path==='state/nfl')data={season:'2025',season_type:'regular',week:1};
- else if(path==='league/101/matchups/1')data=[{roster_id:1,matchup_id:1,points:refreshedPoints,starters:['p1'],starters_points:[refreshedPoints],players_points:{p1:refreshedPoints}},{roster_id:2,matchup_id:1,points:100,starters:['p2'],starters_points:[100],players_points:{p2:100}}];
- else if(path==='players/nfl')data={p1:{position:'QB',fantasy_positions:['QB']},p2:{position:'QB',fantasy_positions:['QB']}};
+ else if(path==='league/101/matchups/1')data=[{roster_id:1,matchup_id:1,points:110},{roster_id:2,matchup_id:1,points:100}];
  else if(path==='league/101/winners_bracket')data=[];
  else throw new Error('Unexpected fixture path '+path);
  return {ok:true,json:async()=>data};
@@ -80,35 +77,6 @@ test('explicit rank requests are processed ahead of older background tasks',asyn
  assert.equal((await rows("SELECT status FROM tasks WHERE job_id=$1 AND kind='user'",[background]))[0].status,'pending');
  await workOne({preferDiscovery:true});
  assert.equal((await rows("SELECT status FROM tasks WHERE job_id=$1 AND kind='user'",[background]))[0].status,'done','reserved discovery turn prevents starvation');
-});
-test('refresh replaces completed matchup scores and recalculates MaxPF atomically',async()=>{
- const db=await database();await db.query("UPDATE jobs SET status='paused' WHERE status='running'");
- refreshedPoints=120;
- const job=await startJob('one',{seasons:[2024],depth:0,maxUsers:1,maxLeagues:1,refresh:true,refreshWeeks:1});
- await workOne();await workOne();
- const scores=await rows("SELECT points,max_points FROM weekly_scores WHERE league_id='101' AND roster_id=1");
- assert.equal(scores[0].points,120);assert.equal(scores[0].max_points,120);
- assert.equal((await rows("SELECT points_a FROM games WHERE league_id='101'"))[0].points_a,120);
- assert.equal((await rows('SELECT status FROM jobs WHERE id=$1',[job]))[0].status,'complete');
- assert.equal(paths.filter(p=>p==='league/101/matchups/1').length,2);
-});
-test('daily refresh enqueues each observed current-season league once',async()=>{
- const db=await database();
- const {feedRefresh}=await import('../src/pipeline.js');
- await feedRefresh(new Date('2024-10-26T12:00:00Z'));
- const first=await rows("SELECT * FROM tasks WHERE job_id='season-refresh-2024-10-26'");
- await feedRefresh(new Date('2024-10-26T13:00:00Z'));
- const tasks=await rows("SELECT * FROM tasks WHERE job_id='season-refresh-2024-10-26'");
- assert.equal(tasks.length,first.length);
- assert.ok(tasks.some(task=>task.entity==='101'));
- const job=(await rows("SELECT config FROM jobs WHERE id='season-refresh-2024-10-26'"))[0];
- assert.equal(job.config.refresh,true);
- assert.equal(job.config.refreshWeeks,2);
- await db.query("UPDATE jobs SET status='paused' WHERE id='season-refresh-2024-10-26'");
- await db.query("UPDATE leagues SET coverage='participants discovered' WHERE id='101'");
- await feedRefresh(new Date('2024-10-27T12:00:00Z'));
- assert.equal((await rows("SELECT count(*)::int n FROM tasks WHERE job_id='season-refresh-2024-10-27' AND entity='101'"))[0].n,0,'refresh must not replace initial full-season enrichment');
- await db.query("UPDATE leagues SET coverage='regular-season observed' WHERE id='101'");
 });
 
 test('split lanes isolate work and feeder queues discovered leagues only once',async()=>{

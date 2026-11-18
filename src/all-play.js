@@ -1,11 +1,9 @@
-export async function storeWeeklyScores(db,leagueId,week,entries,owners,{slots,players}={}){
- const {maximumLineupPoints}=await import('./maxpf.js');
+export async function storeWeeklyScores(db,leagueId,week,entries,owners){
  const scores=entries.filter(e=>Number.isInteger(e.roster_id)&&Number.isFinite(e.custom_points??e.points))
-  .map(e=>({roster_id:e.roster_id,manager_id:owners.get(e.roster_id)||null,points:e.custom_points??e.points,
-    max_points:slots&&players?maximumLineupPoints(e,slots,players):null}));
- await db.query(`INSERT INTO weekly_scores(league_id,week,roster_id,manager_id,points,max_points)
- SELECT $1,$2,roster_id,manager_id,points,max_points FROM jsonb_to_recordset($3::jsonb) AS x(roster_id int,manager_id text,points double precision,max_points double precision)
- ON CONFLICT(league_id,week,roster_id) DO UPDATE SET manager_id=excluded.manager_id,points=excluded.points,max_points=excluded.max_points`,[leagueId,week,JSON.stringify(scores)]);
+  .map(e=>({roster_id:e.roster_id,manager_id:owners.get(e.roster_id)||null,points:e.custom_points??e.points}));
+ await db.query(`INSERT INTO weekly_scores(league_id,week,roster_id,manager_id,points)
+ SELECT $1,$2,roster_id,manager_id,points FROM jsonb_to_recordset($3::jsonb) AS x(roster_id int,manager_id text,points double precision)
+ ON CONFLICT(league_id,week,roster_id) DO UPDATE SET manager_id=excluded.manager_id,points=excluded.points`,[leagueId,week,JSON.stringify(scores)]);
 }
 export function allPlayRecord(id,scores){
  const weeks=new Map();

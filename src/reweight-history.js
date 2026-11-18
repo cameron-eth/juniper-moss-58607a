@@ -1,12 +1,11 @@
 import {historyAdjustedWinning,scaleScore,ALGORITHM_VERSION} from './score-scale.js';
 export function reweightHistory(row){
- if(!['career-v7',ALGORITHM_VERSION].includes(row.scoreVersion))throw Error('Full recompute required for this score version');
  const history=historyAdjustedWinning(row.wins,row.losses,row.ties||0);
  const breakdown=row.breakdown.map(b=>b.key==='winning'?{...b,value:history.winningScorePct,contribution:history.winningScorePct===null?null:history.winningScorePct*(b.effectiveWeight??b.weight)/100}:b);
  const rawIndex=breakdown.every(b=>b.value!==null)?breakdown.reduce((sum,b)=>sum+b.contribution,0):null;
  const uncappedScore=scaleScore(rawIndex,{historyComplete:false});
  const score=uncappedScore===null?null:row.rankEligible?uncappedScore:Math.min(30,uncappedScore);
- return {...row,...history,breakdown,rawIndex,uncappedScore,score,scoreCapped:score!==null&&score<uncappedScore,scoreVersion:row.scoreVersion,
+ return {...row,...history,breakdown,rawIndex,uncappedScore,score,scoreCapped:score!==null&&score<uncappedScore,scoreVersion:ALGORITHM_VERSION,
  reason:row.provisional&&row.rankEligible?'Limited evidence; the winning component is discounted for short history':row.reason};
 }
 export async function reweightSnapshot(db){
@@ -25,7 +24,7 @@ export async function reweightSnapshot(db){
     WHERE r.run_id=$1 AND r.manager_id=x.id AND r.cohort=x.cohort`,[meta.runId,JSON.stringify(rows.slice(i,i+500))]);
   }
   // Keep import freshness intact: only the scoring rule changed.
-  await tx.query("UPDATE app_state SET value=value||$1::jsonb WHERE key='rankings'",[JSON.stringify({algorithmVersion:rows[0]?.scoreVersion||meta.algorithmVersion,scoreUpdatedAt:new Date().toISOString()})]);
+  await tx.query("UPDATE app_state SET value=value||$1::jsonb WHERE key='rankings'",[JSON.stringify({algorithmVersion:ALGORITHM_VERSION,scoreUpdatedAt:new Date().toISOString()})]);
   return {updated:rows.length};
  });
 }

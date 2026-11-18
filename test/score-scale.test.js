@@ -21,9 +21,8 @@ test('dynasty perfection requires every league to meet the difficulty threshold'
 test('pod weights sum to 100 without duplicate scoring or achievement bonuses',()=>{
  for(const weights of Object.values(CAREER_WEIGHTS))assert.equal(Object.values(weights).reduce((a,b)=>a+b),100);
  assert.ok(CAREER_WEIGHTS.redraft.scoring>CAREER_WEIGHTS.dynasty.scoring);
- assert.ok(CAREER_WEIGHTS.dynasty.lineup>CAREER_WEIGHTS.redraft.lineup);
- assert.ok(CAREER_WEIGHTS.redraft.championships<10);
- assert.deepEqual(Object.keys(CAREER_WEIGHTS.redraft),['winning','scoring','schedule','lineup','championships']);
+ assert.ok(CAREER_WEIGHTS.dynasty.winning>CAREER_WEIGHTS.redraft.winning);
+ assert.deepEqual(Object.keys(CAREER_WEIGHTS.redraft),['winning','scoring','schedule','championships']);
 });
 
  test('history gives sustained winning more credit without changing raw results',async()=>{
