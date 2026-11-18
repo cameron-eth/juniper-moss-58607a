@@ -8,3 +8,5 @@ README.md
 compose.yaml
 
 backups/
+public/recovery/
+logs/
