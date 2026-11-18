@@ -80,7 +80,10 @@ publicApi.get('/leagues/:id/rank',async(req,res)=>{
 publicApi.get('/managers/:id',async(req,res)=>{
  const manager=(await rows('SELECT id,username,display_name,avatar FROM managers WHERE id=$1',[req.params.id]))[0];
  if(!manager)return res.status(404).json({error:'Manager not found'});
- res.json({manager,ratings:await managerRankings(req.params.id)});
+ // ranked_at: when this ranking run was calculated. A rating's own updated_at is the manager
+ // profile's last refresh, not the ranking's freshness.
+ const meta=await rankingMeta();
+ res.json({manager,generatedAt:meta.generatedAt??null,ratings:(await managerRankings(req.params.id)).map(r=>({...r,ranked_at:meta.generatedAt??null}))});
 });
 publicApi.use((req,res)=>res.status(404).json({error:'API endpoint not found'}));
 publicApi.use((error,req,res,next)=>{
