@@ -6,6 +6,7 @@ import pg from 'pg';
 import {postgresOptions} from './postgres.js';
 import {database,rows} from './db.js';
 import {requestLookup} from './lookup.js';
+import {lookupActions} from './lookup-requests.js';
 import {rankingMeta} from './ranking-store.js';
 import {snapshotTables as partitionedSnapshots,isPartitioned,ensureRunPartition,dropRunPartitions} from './cloud-snapshots.js';
 const tables={
@@ -76,23 +77,27 @@ async function initialize(){
  }
  initialized=true;
 }
+// New requests are started a few at a time; every request with a job is checked on each pass, so
+// one request that can never finish no longer hides the ones behind it.
 async function processRequests(){
- const {rows:requests}=await remote.query("SELECT * FROM lookup_requests WHERE status IN ('queued','running') ORDER BY (local_job_id IS NOT NULL),created_at LIMIT 10");
- for(const request of requests){
+ const {rows:requests}=await remote.query("SELECT * FROM lookup_requests WHERE status IN ('queued','running') ORDER BY (local_job_id IS NOT NULL),created_at LIMIT 200");
+ for(const request of requests.filter(r=>!r.local_job_id).slice(0,10)){
   try{
-   if(!request.local_job_id){
-    const job=await requestLookup(request.username);
-    await remote.query("UPDATE lookup_requests SET local_job_id=$2,manager_id=$3,status='running' WHERE id=$1",[request.id,job.jobId,job.managerId]);
-   }else{
-    const local=(await rows('SELECT status,created_at FROM jobs WHERE id=$1',[request.local_job_id]))[0];
-    // Do not finish the request before a ranking snapshot containing its results reaches the cloud.
-    const published=(await remote.query("SELECT value FROM app_state WHERE key='rankings'")).rows[0]?.value;
-    if(local&&local.status!=='running'&&Date.parse(published?.generatedAt)>=Date.parse(local.created_at))await remote.query('UPDATE lookup_requests SET status=$2 WHERE id=$1',[request.id,local.status]);
-   }
+   const job=await requestLookup(request.username);
+   await remote.query("UPDATE lookup_requests SET local_job_id=$2,manager_id=$3,status='running' WHERE id=$1",[request.id,job.jobId,job.managerId]);
   }catch(error){
    if(error.message.includes('was not found'))await remote.query("UPDATE lookup_requests SET status='not_found' WHERE id=$1",[request.id]);
    else throw error;
   }
+ }
+ const tracked=requests.filter(r=>r.local_job_id);
+ if(!tracked.length)return;
+ const jobs=await rows('SELECT j.id,j.status,j.created_at,(SELECT max(t.updated_at) FROM tasks t WHERE t.job_id=j.id) AS finished_at FROM jobs j WHERE j.id=ANY($1::text[])',[tracked.map(r=>r.local_job_id)]);
+ // Do not finish a request before a ranking snapshot containing its results reaches the cloud.
+ const published=(await remote.query("SELECT value FROM app_state WHERE key='rankings'")).rows[0]?.value;
+ for(const action of lookupActions(tracked,jobs,published)){
+  if(action.type==='requeue')await remote.query("UPDATE lookup_requests SET status='queued',local_job_id=NULL WHERE id=$1 AND local_job_id=$2",[action.request.id,action.request.local_job_id]);
+  else await remote.query('UPDATE lookup_requests SET status=$2 WHERE id=$1',[action.request.id,action.status]);
  }
 }
 async function syncLatestRankings(deadline){
