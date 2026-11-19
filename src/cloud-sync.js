@@ -7,6 +7,7 @@ import {postgresOptions} from './postgres.js';
 import {database,rows} from './db.js';
 import {requestLookup} from './lookup.js';
 import {lookupActions} from './lookup-requests.js';
+import {upsertSql} from './cloud-upsert.js';
 import {rankingMeta} from './ranking-store.js';
 import {snapshotTables as partitionedSnapshots,isPartitioned,ensureRunPartition,dropRunPartitions} from './cloud-snapshots.js';
 const tables={
@@ -18,9 +19,8 @@ let remote,initialized=false,busy=false,lastCountsAt=0,leaguesChanged=true;
 const snapshotTables=new Set(["ranking_rows","league_ranking_rows","app_state"]);
 const columns=new Map();
 const compact=()=>process.env.CLOUD_SERVING_ONLY==='1';
-// insertOnly: dependency rows only need to exist. ON CONFLICT DO UPDATE ... WHERE false still
-// locks (and WAL-logs) every matching row, so parents are inserted when missing and otherwise left
-// alone; their own changes arrive through the outbox.
+// insertOnly: dependency rows only need to exist, so parents are inserted when missing and otherwise
+// left alone; their own changes arrive through the outbox. See src/cloud-upsert.js.
 async function writeRemote(table,records,{insertOnly=false}={}){
  if(!records.length)return;
  if(!tables[table])throw Error('Unsupported sync table');
@@ -30,10 +30,8 @@ async function writeRemote(table,records,{insertOnly=false}={}){
   const {rows:list}=await remote.query("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=$1 ORDER BY ordinal_position",[table]);
   columns.set(table,list.map(c=>c.column_name));
  }
- const updates=columns.get(table).filter(c=>!tables[table].includes(c)).map(c=>`"${c}"=excluded."${c}"`).join(',');
- const result=await remote.query(`INSERT INTO ${table} SELECT * FROM jsonb_populate_recordset(NULL::${table},$1::jsonb)
- ON CONFLICT(${tables[table].join(',')}) ${updates&&!insertOnly?'DO UPDATE SET '+updates+' WHERE to_jsonb('+table+') IS DISTINCT FROM to_jsonb(excluded)':'DO NOTHING'}`,[JSON.stringify(records)]);
- if(table==='leagues'&&result.rowCount)leaguesChanged=true;
+ const {rows:[result]}=await remote.query(upsertSql(table,tables[table],columns.get(table),{insertOnly}),[JSON.stringify(records)]);
+ if(table==='leagues'&&result.changed)leaguesChanged=true;
 }
 async function upsert(table,records){
  if(!records.length)return;
