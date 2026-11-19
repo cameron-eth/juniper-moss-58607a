@@ -70,7 +70,8 @@ app.get('/api/overview',async(req,res)=>{
   }
 
   if(!cachedCounts||Date.now()-cachedAt>30000){cachedCounts=await rows(`SELECT (SELECT count(*)::int FROM managers) managers,(SELECT count(*)::int FROM leagues) leagues,
-    (SELECT count(*)::int FROM games) games,(SELECT count(*)::int FROM leagues WHERE coverage='pending') pending_leagues`);cachedAt=Date.now();}
+    (SELECT count(*)::int FROM games) games,(SELECT count(*)::int FROM leagues WHERE coverage='pending') pending_leagues,
+    (SELECT count(*)::int FROM leagues WHERE coverage='participants discovered' AND eligible) import_backlog`);cachedAt=Date.now();}
   const counts=cachedCounts;
   const jobs=await rows(`SELECT j.*, (SELECT jsonb_object_agg(status,n) FROM (SELECT status,sum(total)::bigint n FROM task_totals WHERE job_id=j.id GROUP BY status) t) counts FROM jobs j ORDER BY created_at DESC LIMIT 20`);
   const ratings=await rankingMeta();res.json({counts:counts[0],jobs,generatedAt:ratings.generatedAt,cohorts:Object.keys(ratings.counts),demo:await rows("SELECT id FROM managers WHERE id LIKE 'demo-%' LIMIT 1").then(r=>r.length>0)});

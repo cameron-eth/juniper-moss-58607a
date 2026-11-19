@@ -1,0 +1,4 @@
+// One-off script from the Oct 25 2026 database recovery; kept for reference.
+import pg from 'pg';import {postgresOptions} from '../../src/postgres.js';
+const names=['dannylad21','buschleaguee','jjzachariason','patfitz','sigmundbloomfbg','raptor1523','mcnutted','mattykiwoom','carpentiernfl','averyhuffman','nathanschmidt','simondenny','raygque','charleschillffb','shanesays','masondodd','zaxavage','badake','footballstock','dannyfootball59','lateroundqb','mattharmon','mattharmon_byb','matthewberry','matthewberrytmr','danieldopp','stefaniabell'];
+const db=new pg.Client(postgresOptions(process.env.SYNC_DATABASE_URL));await db.connect();console.log(JSON.stringify((await db.query('SELECT id,username,display_name FROM managers WHERE lower(username)=ANY($1::text[])',[names])).rows,null,2));await db.end();

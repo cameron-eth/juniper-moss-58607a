@@ -9,3 +9,5 @@ backups/
 
 logs/
 public/recovery/
+memory:/
+__pycache__/

@@ -10,3 +10,4 @@ compose.yaml
 backups/
 public/recovery/
 logs/
+memory:/
