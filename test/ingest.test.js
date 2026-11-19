@@ -31,7 +31,7 @@ test('durable discovery deduplicates, observes limits, and reuses completed week
  const db=await database();
  const config={seasons:[2024],depth:1,maxUsers:1,maxLeagues:1,refresh:false};
  const first=await startJob('one',config);
- assert.deepEqual(await workOne(),{discoveryOnly:false});assert.deepEqual(await workOne(),{discoveryOnly:false});assert.equal(await workOne(),false);
+ assert.deepEqual(await workOne(),{discoveryOnly:false,kind:'user'});assert.deepEqual(await workOne(),{discoveryOnly:false,kind:'league'});assert.equal(await workOne(),false);
  assert.equal((await rows('SELECT * FROM games')).length,1);
  assert.equal((await rows('SELECT * FROM weekly_scores')).length,2);
  assert.equal((await rows('SELECT * FROM managers')).length,2);
@@ -42,8 +42,8 @@ test('durable discovery deduplicates, observes limits, and reuses completed week
  assert.equal((await rows('SELECT * FROM games')).length,1);
  const before=paths.length;
  const discovery=await startJob('one',{...config,discoveryOnly:true});
- assert.deepEqual(await workOne(),{discoveryOnly:true});
- assert.deepEqual(await workOne(),{discoveryOnly:true});
+ assert.equal((await workOne()).discoveryOnly,true);
+ assert.equal((await workOne()).discoveryOnly,true);
  await workOne();
  assert.equal(paths.length,before,'cached discovery should issue no additional upstream calls');
  const totals=await rows('SELECT sum(total)::int total FROM task_totals WHERE job_id=$1',[discovery]);

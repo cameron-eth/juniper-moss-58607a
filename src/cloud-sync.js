@@ -8,8 +8,9 @@ import {database,rows} from './db.js';
 import {requestLookup} from './lookup.js';
 import {lookupActions} from './lookup-requests.js';
 import {upsertSql} from './cloud-upsert.js';
+import {dailyLimits,publishHourUtc,intakeFor} from './schedule.js';
 import {rankingMeta} from './ranking-store.js';
-import {snapshotTables as partitionedSnapshots,isPartitioned,ensureRunPartition,dropRunPartitions} from './cloud-snapshots.js';
+import {snapshotTables as partitionedSnapshots,isPartitioned,ensureRunPartition,dropRunPartitions,runPartitionExists} from './cloud-snapshots.js';
 const tables={
  managers:['id'],leagues:['id'],memberships:['league_id','roster_id'],games:['id'],
  week_sync:['league_id','week'],weekly_scores:['league_id','week','roster_id'],brackets:['league_id'],
@@ -115,6 +116,9 @@ async function syncLatestRankings(deadline){
  for(const table of ['ranking_rows','league_ranking_rows']){
   const name='snapshot:'+table,keys=tables[table];
   await db.query(`INSERT INTO sync_progress(table_name,source_version) VALUES($1,$2) ON CONFLICT(table_name) DO UPDATE SET row_cursor=CASE WHEN sync_progress.source_version IS DISTINCT FROM $2 THEN NULL ELSE sync_progress.row_cursor END,complete=CASE WHEN sync_progress.source_version IS DISTINCT FROM $2 THEN false ELSE sync_progress.complete END,source_version=$2`,[name,version]);
+  // A new run sits beside the published one until the pointer moves. Skip the publish (yesterday's
+  // rankings stay live) rather than let it push the database past its storage budget mid-load.
+  if(partitioned.has(table)&&!(await withRemoteClient(client=>runPartitionExists(client,table,meta.runId)))&&!(await publishFits()))return;
   // A newly created partition is empty, so any earlier progress for this run no longer applies.
   if(partitioned.has(table)&&await withRemoteClient(client=>ensureRunPartition(client,table,meta.runId)))
    await db.query('UPDATE sync_progress SET row_cursor=NULL,complete=false WHERE table_name=$1',[name]);
@@ -135,21 +139,33 @@ async function syncLatestRankings(deadline){
   catch(error){console.error(`Old ${table} run kept until next sync:`,error.message);}
  }
 }
+async function publishFits(){
+ const limit=Number(process.env.CLOUD_SYNC_MAX_MB||700)*1024*1024;
+ const {rows:[size]}=await remote.query(`SELECT pg_database_size(current_database())::bigint AS db,
+  coalesce((SELECT sum(pg_total_relation_size(i.inhrelid)) FROM pg_inherits i WHERE i.inhparent IN (to_regclass('ranking_rows'),to_regclass('league_ranking_rows'))),0)::bigint AS runs`);
+ if(Number(size.db)+Number(size.runs)<=limit)return true;
+ console.error(`Ranking publish skipped: ${Math.round(Number(size.db)/1048576)} MB database + ${Math.round(Number(size.runs)/1048576)} MB new run exceeds CLOUD_SYNC_MAX_MB`);
+ return false;
+}
 async function withRemoteClient(fn){
  const client=await remote.connect();
  try{return await fn(client);}finally{client.release();}
 }
 // Overview totals without scanning: managers/leagues/games come from the planner's row estimates
-// (reltuples, or the live-tuple counter when it is newer). pending_leagues is counted exactly, but
-// only after this process changed a league row, since nothing else writes cloud leagues.
+// (reltuples, or the live-tuple counter when it is newer). League backlogs are counted exactly (one
+// pass over leagues), but only after this process changed a league row, since nothing else writes
+// cloud leagues.
 async function cloudTotals(previous){
  const {rows:estimates}=await remote.query(`SELECT c.relname,greatest(c.reltuples,coalesce(s.n_live_tup,0))::bigint n FROM pg_class c LEFT JOIN pg_stat_user_tables s ON s.relid=c.oid
  WHERE c.oid=ANY(ARRAY[to_regclass('managers'),to_regclass('leagues'),to_regclass('games')]::oid[])`);
  const counts=Object.fromEntries(['managers','leagues','games'].map(name=>[name,Number(estimates.find(r=>r.relname===name)?.n||0)]));
- counts.pending_leagues=previous?.pending_leagues;
- if(leaguesChanged||!Number.isFinite(counts.pending_leagues)){
+ const backlog=['pending_leagues','discovery_backlog','import_backlog'];
+ for(const key of backlog)counts[key]=previous?.[key];
+ if(leaguesChanged||backlog.some(key=>!Number.isFinite(counts[key]))){
   leaguesChanged=false;
-  try{counts.pending_leagues=(await remote.query("SELECT count(*)::int n FROM leagues WHERE coverage='pending'")).rows[0].n;}
+  try{Object.assign(counts,(await remote.query(`SELECT count(*) FILTER (WHERE coverage='pending')::int AS pending_leagues,
+   count(*) FILTER (WHERE coverage='pending' AND eligible)::int AS discovery_backlog,
+   count(*) FILTER (WHERE coverage='participants discovered' AND eligible)::int AS import_backlog FROM leagues`)).rows[0]);}
   catch(error){leaguesChanged=true;throw error;}
  }
  return counts;
@@ -196,7 +212,9 @@ export async function syncCloud(){
     const state=Object.fromEntries((await remote.query("SELECT key,value FROM app_state WHERE key IN ('rankings','overview')")).rows.map(r=>[r.key,r.value]));
     const meta=state.rankings,counts=await cloudTotals(state.overview?.counts);
     if(compact())counts.games=(await rows('SELECT count(*)::int n FROM games'))[0].n;
-    await upsert('app_state',[{key:'overview',value:{counts,jobs:[],generatedAt:meta?.generatedAt,cohorts:Object.keys(meta?.counts||{}),demo:false,storageMode:compact()?'serving-only':'full',syncedAt:new Date().toISOString()}}]);
+    const intake=intakeFor((await rows("SELECT value FROM app_state WHERE key='intake'"))[0]?.value,new Date());
+    const schedule={publishHourUtc:publishHourUtc(),dailyLimits:dailyLimits(),today:intake};
+    await upsert('app_state',[{key:'overview',value:{counts,jobs:[],generatedAt:meta?.generatedAt,cohorts:Object.keys(meta?.counts||{}),demo:false,storageMode:compact()?'serving-only':'full',schedule,syncedAt:new Date().toISOString()}}]);
     lastCountsAt=Date.now();
    }catch(error){console.error('Sync totals refresh deferred:',error.message);}
   }

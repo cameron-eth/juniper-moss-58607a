@@ -26,6 +26,7 @@ async function ddl(client,statements){
   await client.query('COMMIT');
  }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}
 }
+export async function runPartitionExists(client,table,runId){return (await partitions(client,table)).includes(partitionName(table,runId));}
 // Returns true when the partition was created now (any earlier progress for this run is void).
 export async function ensureRunPartition(client,table,runId){
  const name=partitionName(table,runId);

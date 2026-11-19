@@ -1,6 +1,8 @@
-import {database} from './db.js';
+import {database,rows} from './db.js';
 import {workOne} from './ingest.js';
 import {compute} from './service.js';
+import {rankingMeta} from './ranking-store.js';
+import {dailyLimits,publishDue,publishHourUtc,remaining,record,utcDay} from './schedule.js';
 const backgroundId='background-enrichment-v1';
 export async function feedEnrichment(){
  const db=await database();
@@ -35,21 +37,49 @@ export async function feedRefresh(now=new Date()){
  });
 }
 export function startPipeline(){
- let dirty=false,computing=false,discoveryTurn=0;
- const started=new Set();
+ let dirty=false,computing=false,discoveryTurn=0,intake=null,quietSince=null;
+ const started=new Set(),limited=new Set(),limits=dailyLimits();
+ const saveIntake=async()=>{const db=await database();await db.query("INSERT INTO app_state(key,value) VALUES('intake',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[JSON.stringify(intake)]);};
+ const intakeReady=rows("SELECT value FROM app_state WHERE key='intake'").then(r=>{intake=r[0]?.value||null;}).catch(e=>console.error('Intake state:',e.message));
  const run=async lane=>{
-  let worked=false;if(!started.has(lane)){console.log('Starting '+lane+' queue');started.add(lane);}
-  try{worked=await workOne({lane,preferKind:lane==='discovery'?(discoveryTurn++%2?'user':'league'):null});if(worked&&!worked.discoveryOnly)dirty=true;}
+  let worked=false,wait=2000;if(!started.has(lane)){console.log('Starting '+lane+' queue');started.add(lane);}
+  try{
+   await intakeReady;
+   if(remaining(intake,lane,new Date(),limits)<=0){
+    // Daily limit reached: idle until the next UTC day.
+    if(!limited.has(lane+utcDay(new Date()))){limited.add(lane+utcDay(new Date()));console.log(`Daily ${lane} limit reached (${limits[lane]} leagues); resumes 00:00 UTC`);}
+    wait=60000;return;
+   }
+   worked=await workOne({lane,preferKind:lane==='discovery'?(discoveryTurn++%2?'user':'league'):null});
+   if(worked&&!worked.discoveryOnly)dirty=true;
+   if(worked?.kind==='league'&&lane in limits){intake=record(intake,lane,new Date());await saveIntake();}
+  }
   catch(e){console.error('Pipeline '+lane+':',e.message);}
-  finally{setTimeout(()=>run(lane),worked?50:2000);}
+  finally{setTimeout(()=>run(lane),worked?50:wait);}
  };
  // Bounded concurrency shares the same persistent request limits and cache.
  // SLEEPER_DISCOVERY_PAUSED=1 stops finding new leagues so the discovered backlog can drain;
  // lookups (priority), refreshes and imports (enrichment) keep running.
  const lanes=['priority','discovery','refresh','enrichment'].filter(l=>l!=='discovery'||process.env.SLEEPER_DISCOVERY_PAUSED!=='1');
  if(!lanes.includes('discovery'))console.log('Discovery paused (SLEEPER_DISCOVERY_PAUSED=1)');
+ console.log(`Daily schedule: rankings publish at ${publishHourUtc()}:00 UTC; limits ${JSON.stringify(limits)}`);
  for(const lane of lanes)run(lane);
  let lastRefreshFeed=0;
  const feed=async()=>{try{await feedEnrichment();}catch(e){console.error('Enrichment feeder:',e.message);}if(Date.now()-lastRefreshFeed>900000){try{await feedRefresh();lastRefreshFeed=Date.now();}catch(e){console.error('Refresh feeder:',e.message);}}setTimeout(feed,15000);};feed();
- const publish=async()=>{if(dirty&&!computing){dirty=false;computing=true;try{await compute();}catch(e){dirty=true;console.error('Ranking computation:',e.message);}finally{computing=false;}}setTimeout(publish,Math.max(120000,Number(process.env.RANKING_REFRESH_MS)||900000));};publish();
+ // One full publish per day, once the scheduled hour has passed and league work finished since the
+ // last run. After a restart the in-memory flag is gone, so the task table is checked once instead.
+ const publish=async()=>{
+  try{
+   const meta=await rankingMeta(),now=new Date();
+   if(!computing&&publishDue(now,meta.generatedAt)){
+    if(!dirty&&quietSince!==meta.generatedAt){
+     const changed=await rows("SELECT 1 FROM tasks t JOIN jobs j ON j.id=t.job_id WHERE t.status IN ('done','failed') AND t.updated_at>$1 AND NOT coalesce((j.config->>'discoveryOnly')::boolean,false) LIMIT 1",[meta.generatedAt||'epoch']);
+     if(changed.length)dirty=true;else quietSince=meta.generatedAt;
+    }
+    if(dirty){dirty=false;computing=true;try{await compute();}catch(e){dirty=true;console.error('Ranking computation:',e.message);}finally{computing=false;}}
+   }
+  }catch(e){console.error('Ranking schedule:',e.message);}
+  setTimeout(publish,300000);
+ };
+ publish();
 }
