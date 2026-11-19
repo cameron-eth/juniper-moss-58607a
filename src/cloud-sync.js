@@ -7,16 +7,20 @@ import {postgresOptions} from './postgres.js';
 import {database,rows} from './db.js';
 import {requestLookup} from './lookup.js';
 import {rankingMeta} from './ranking-store.js';
+import {snapshotTables as partitionedSnapshots,isPartitioned,ensureRunPartition,dropRunPartitions} from './cloud-snapshots.js';
 const tables={
  managers:['id'],leagues:['id'],memberships:['league_id','roster_id'],games:['id'],
  week_sync:['league_id','week'],weekly_scores:['league_id','week','roster_id'],brackets:['league_id'],
  league_users:['league_id','manager_id'],jobs:['id'],league_ranking_rows:['run_id','league_id'],ranking_rows:['run_id','cohort','manager_id'],app_state:['key']
 };
-let remote,initialized=false,busy=false,lastCountsAt=0;
+let remote,initialized=false,busy=false,lastCountsAt=0,leaguesChanged=true;
 const snapshotTables=new Set(["ranking_rows","league_ranking_rows","app_state"]);
 const columns=new Map();
 const compact=()=>process.env.CLOUD_SERVING_ONLY==='1';
-async function writeRemote(table,records){
+// insertOnly: dependency rows only need to exist. ON CONFLICT DO UPDATE ... WHERE false still
+// locks (and WAL-logs) every matching row, so parents are inserted when missing and otherwise left
+// alone; their own changes arrive through the outbox.
+async function writeRemote(table,records,{insertOnly=false}={}){
  if(!records.length)return;
  if(!tables[table])throw Error('Unsupported sync table');
  if(compact()&&!servingTables.has(table))return;
@@ -26,8 +30,9 @@ async function writeRemote(table,records){
   columns.set(table,list.map(c=>c.column_name));
  }
  const updates=columns.get(table).filter(c=>!tables[table].includes(c)).map(c=>`"${c}"=excluded."${c}"`).join(',');
- await remote.query(`INSERT INTO ${table} SELECT * FROM jsonb_populate_recordset(NULL::${table},$1::jsonb)
- ON CONFLICT(${tables[table].join(',')}) ${updates?'DO UPDATE SET '+updates+' WHERE to_jsonb('+table+') IS DISTINCT FROM to_jsonb(excluded)':'DO NOTHING'}`,[JSON.stringify(records)]);
+ const result=await remote.query(`INSERT INTO ${table} SELECT * FROM jsonb_populate_recordset(NULL::${table},$1::jsonb)
+ ON CONFLICT(${tables[table].join(',')}) ${updates&&!insertOnly?'DO UPDATE SET '+updates+' WHERE to_jsonb('+table+') IS DISTINCT FROM to_jsonb(excluded)':'DO NOTHING'}`,[JSON.stringify(records)]);
+ if(table==='leagues'&&result.rowCount)leaguesChanged=true;
 }
 async function upsert(table,records){
  if(!records.length)return;
@@ -40,8 +45,8 @@ async function upsert(table,records){
  const managers=ids.length?await rows('SELECT * FROM managers WHERE id=ANY($1::text[])',[ids]):[];
  const leagueIds=['memberships','games','week_sync','weekly_scores','brackets','league_users'].includes(table)?[...new Set(records.map(r=>r.league_id))]:[];
  const leagues=leagueIds.length?await rows('SELECT * FROM leagues WHERE id=ANY($1::text[])',[leagueIds]):[];
- for(let i=0;i<managers.length;i+=500)await writeRemote('managers',managers.slice(i,i+500));
- for(let i=0;i<leagues.length;i+=500)await writeRemote('leagues',leagues.slice(i,i+500));
+ for(let i=0;i<managers.length;i+=500)await writeRemote('managers',managers.slice(i,i+500),{insertOnly:true});
+ for(let i=0;i<leagues.length;i+=500)await writeRemote('leagues',leagues.slice(i,i+500),{insertOnly:true});
  await writeRemote(table,records);
 }
 async function initialize(){
@@ -95,6 +100,11 @@ async function syncLatestRankings(deadline){
  const published=(await remote.query("SELECT value FROM app_state WHERE key='rankings'")).rows[0]?.value;
  const freshness=m=>Math.max(...['generatedAt','scoreUpdatedAt','lastProfilePublishedAt'].map(k=>Date.parse(m?.[k])||0));
  if(freshness(meta)<freshness(published))return;
+ // Partitioned snapshot tables: drop runs that are neither published nor being loaded, including
+ // a previous run whose drop timed out behind readers.
+ const partitioned=new Set();
+ for(const table of partitionedSnapshots)if(await isPartitioned(remote,table))partitioned.add(table);
+ if(partitioned.size)await withRemoteClient(async client=>{for(const table of partitioned)await dropRunPartitions(client,table,[published?.runId,meta.runId]);});
  const version=JSON.stringify([meta.runId,meta.scoreUpdatedAt||null,meta.algorithmVersion||null,meta.lastProfilePublishedAt||null]);
  const publishedVersion=JSON.stringify([published?.runId,published?.scoreUpdatedAt||null,published?.algorithmVersion||null,published?.lastProfilePublishedAt||null]);
  if(version===publishedVersion&&(!compact()||published.servingComplete===true))return;
@@ -102,6 +112,9 @@ async function syncLatestRankings(deadline){
  for(const table of ['ranking_rows','league_ranking_rows']){
   const name='snapshot:'+table,keys=tables[table];
   await db.query(`INSERT INTO sync_progress(table_name,source_version) VALUES($1,$2) ON CONFLICT(table_name) DO UPDATE SET row_cursor=CASE WHEN sync_progress.source_version IS DISTINCT FROM $2 THEN NULL ELSE sync_progress.row_cursor END,complete=CASE WHEN sync_progress.source_version IS DISTINCT FROM $2 THEN false ELSE sync_progress.complete END,source_version=$2`,[name,version]);
+  // A newly created partition is empty, so any earlier progress for this run no longer applies.
+  if(partitioned.has(table)&&await withRemoteClient(client=>ensureRunPartition(client,table,meta.runId)))
+   await db.query('UPDATE sync_progress SET row_cursor=NULL,complete=false WHERE table_name=$1',[name]);
   let progress=(await rows('SELECT * FROM sync_progress WHERE table_name=$1',[name]))[0];
   while(!progress.complete&&Date.now()<deadline){
    progress=await transferBatch({keys,cursor:progress.row_cursor||progress.cursor,read:async(cursor,limit)=>{const q=selectBatch(table,keys,cursor,limit,{key:'run_id',value:meta.runId});return rows(q.sql,q.values);},push:batch=>upsert(table,batch),checkpoint:(cursor,complete)=>db.query('UPDATE sync_progress SET row_cursor=$2,complete=$3 WHERE table_name=$1',[name,JSON.stringify(cursor),complete])});
@@ -112,7 +125,31 @@ async function syncLatestRankings(deadline){
  if(version!==JSON.stringify([current.runId,current.scoreUpdatedAt||null,current.algorithmVersion||null,current.lastProfilePublishedAt||null]))return;
  // Switch the published pointer only after every batch is acknowledged.
  await upsert('app_state',[{key:'rankings',value:{...meta,servingComplete:true}}]);
- for(const table of ['ranking_rows','league_ranking_rows'])await remote.query(`DELETE FROM ${table} WHERE run_id<>$1`,[meta.runId]);
+ for(const table of ['ranking_rows','league_ranking_rows']){
+  if(!partitioned.has(table)){await remote.query(`DELETE FROM ${table} WHERE run_id<>$1`,[meta.runId]);continue;}
+  // A lock timeout here is retried on the next tick by the cleanup above.
+  try{await withRemoteClient(client=>dropRunPartitions(client,table,[meta.runId]));}
+  catch(error){console.error(`Old ${table} run kept until next sync:`,error.message);}
+ }
+}
+async function withRemoteClient(fn){
+ const client=await remote.connect();
+ try{return await fn(client);}finally{client.release();}
+}
+// Overview totals without scanning: managers/leagues/games come from the planner's row estimates
+// (reltuples, or the live-tuple counter when it is newer). pending_leagues is counted exactly, but
+// only after this process changed a league row, since nothing else writes cloud leagues.
+async function cloudTotals(previous){
+ const {rows:estimates}=await remote.query(`SELECT c.relname,greatest(c.reltuples,coalesce(s.n_live_tup,0))::bigint n FROM pg_class c LEFT JOIN pg_stat_user_tables s ON s.relid=c.oid
+ WHERE c.oid=ANY(ARRAY[to_regclass('managers'),to_regclass('leagues'),to_regclass('games')]::oid[])`);
+ const counts=Object.fromEntries(['managers','leagues','games'].map(name=>[name,Number(estimates.find(r=>r.relname===name)?.n||0)]));
+ counts.pending_leagues=previous?.pending_leagues;
+ if(leaguesChanged||!Number.isFinite(counts.pending_leagues)){
+  leaguesChanged=false;
+  try{counts.pending_leagues=(await remote.query("SELECT count(*)::int n FROM leagues WHERE coverage='pending'")).rows[0].n;}
+  catch(error){leaguesChanged=true;throw error;}
+ }
+ return counts;
 }
 export async function syncCloud(){
  if(!process.env.SYNC_DATABASE_URL||process.env.CLOUD_SYNC_PAUSED==='1'||process.env.VERCEL||busy||rankingComputationActive())return;
@@ -153,8 +190,8 @@ export async function syncCloud(){
   // Totals are a separate, infrequent read; failure must not block batch delivery.
   if(Date.now()-lastCountsAt>300000){
    try{
-    const counts=(await remote.query(`SELECT (SELECT count(*)::int FROM managers) managers,(SELECT count(*)::int FROM leagues) leagues,(SELECT count(*)::int FROM games) games,(SELECT count(*)::int FROM leagues WHERE coverage='pending') pending_leagues`)).rows[0];
-    const meta=(await remote.query("SELECT value FROM app_state WHERE key='rankings'")).rows[0]?.value;
+    const state=Object.fromEntries((await remote.query("SELECT key,value FROM app_state WHERE key IN ('rankings','overview')")).rows.map(r=>[r.key,r.value]));
+    const meta=state.rankings,counts=await cloudTotals(state.overview?.counts);
     if(compact())counts.games=(await rows('SELECT count(*)::int n FROM games'))[0].n;
     await upsert('app_state',[{key:'overview',value:{counts,jobs:[],generatedAt:meta?.generatedAt,cohorts:Object.keys(meta?.counts||{}),demo:false,storageMode:compact()?'serving-only':'full',syncedAt:new Date().toISOString()}}]);
     lastCountsAt=Date.now();
