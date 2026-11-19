@@ -22,13 +22,14 @@ export async function startJob(seed,config) {
   });
   return job.id;
 }
-export async function workOne({preferDiscovery=false,preferRefresh=false,lane=null,preferKind=null}={}) {
+export async function workOne({preferDiscovery=false,preferRefresh=false,lane=null,preferKind=null,jobId=null}={}) {
   const db=await database();
   const jobs=await rows(`SELECT id FROM jobs WHERE status='running'
    AND ($1::text IS NULL OR (CASE WHEN config->>'lookupName' IS NOT NULL THEN 'priority' WHEN config->>'discoveryOnly'='true' THEN 'discovery' WHEN config->>'refresh'='true' THEN 'refresh' ELSE 'enrichment' END)=$1)
+   AND ($4::text IS NULL OR id=$4)
    ORDER BY CASE WHEN $3 AND config->>'refresh'='true' THEN 0 WHEN $3 THEN 1 ELSE 0 END,
    CASE WHEN $2 AND config->>'discoveryOnly'='true' THEN 0 WHEN $2 THEN 1 ELSE 0 END,
-   CASE WHEN config->>'lookupName' IS NOT NULL THEN 0 ELSE 1 END,created_at,id`,[lane,preferDiscovery,preferRefresh]);
+   CASE WHEN config->>'lookupName' IS NOT NULL THEN 0 ELSE 1 END,created_at,id`,[lane,preferDiscovery,preferRefresh,jobId]);
   let claimed=[];
   for(const job of jobs){
    for(const kind of preferKind?[preferKind,null]:[null]){
