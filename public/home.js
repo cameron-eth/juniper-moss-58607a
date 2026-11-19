@@ -67,6 +67,30 @@ if (location.hash === '#rankings' || new URLSearchParams(location.search).has('m
       document.querySelector('#ranking-pace').textContent='Activity temporarily unavailable';
     } finally { if(!document.hidden) activityTimer=setTimeout(activity,60000); }
   }
+  // Rankings publish once a day; imports run under daily limits (see /api/overview schedule).
+  function networkStatus(data) {
+    const valid = value => { const date = value ? new Date(value) : null; return date && !Number.isNaN(date.valueOf()) ? date : null; };
+    const day = date => date.toLocaleDateString([], {month:'short', day:'numeric'});
+    const parts = [];
+    const schedule = data.schedule, counts = data.counts || {};
+    const updated = valid(data.generatedAt);
+    if (Number.isInteger(schedule?.publishHourUtc)) {
+      const at = new Date(Date.UTC(2000, 0, 1, schedule.publishHourUtc)).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+      parts.push('Rankings update daily at '+at+(updated ? ' · last updated '+updated.toLocaleString([], {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}) : '')+'.');
+    } else if (updated) parts.push('Rankings last updated '+updated.toLocaleString([], {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'})+'.');
+    const discover = counts.discovery_backlog, imports = counts.import_backlog, limits = schedule?.dailyLimits || {};
+    if (Number.isFinite(discover) && Number.isFinite(imports)) {
+      const left = discover + imports;
+      if (left === 0) parts.push('Every known league is imported.');
+      else {
+        // Discovery and imports run side by side; every league still needs an import.
+        const days = limits.enrichment > 0 ? Math.ceil(Math.max(limits.discovery > 0 ? discover / limits.discovery : 0, left / limits.enrichment)) : null;
+        const eta = days ? new Date(Date.now() + days * 86400000) : null;
+        parts.push(format(left)+' known leagues still to import'+(eta ? ', up to '+format(limits.enrichment)+' a day (around '+day(eta)+')' : '')+'.');
+      }
+    } else parts.push('Discovered managers may still be awaiting history.');
+    return parts.join(' ');
+  }
   async function refresh() {
     clearTimeout(timer);
     try {
@@ -77,8 +101,7 @@ if (location.hash === '#rankings' || new URLSearchParams(location.search).has('m
       for (const [id, key] of [['population','managers'],['league-count','leagues'],['game-count','games']]) {
         $('#'+id).textContent = format(counts[key]);
       }
-      const date = data.syncedAt ? new Date(data.syncedAt) : null;
-      $('#network-status').textContent = (date && !Number.isNaN(date.valueOf()) ? 'Last synced '+date.toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+'. ' : '')+'Checks for updates every minute. Discovered managers may still be awaiting history.';
+      $('#network-status').textContent = networkStatus(data);
       previous = counts;
     } catch {
       $('#network-status').textContent = 'Network updates are temporarily unavailable. Rankings are still available.';
