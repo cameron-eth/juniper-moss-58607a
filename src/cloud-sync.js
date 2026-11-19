@@ -9,6 +9,7 @@ import {requestLookup} from './lookup.js';
 import {lookupActions} from './lookup-requests.js';
 import {upsertSql} from './cloud-upsert.js';
 import {placeProfile} from './profile-placement.js';
+import {nextDailyIo} from './daily-io.js';
 import {dailyLimits,publishHourUtc,intakeFor} from './schedule.js';
 import {rankingMeta} from './ranking-store.js';
 import {snapshotTables as partitionedSnapshots,isPartitioned,ensureRunPartition,dropRunPartitions,runPartitionExists} from './cloud-snapshots.js';
@@ -227,7 +228,14 @@ export async function syncCloud(){
     if(compact())counts.games=(await rows('SELECT count(*)::int n FROM games'))[0].n;
     const intake=intakeFor((await rows("SELECT value FROM app_state WHERE key='intake'"))[0]?.value,new Date());
     const schedule={publishHourUtc:publishHourUtc(),dailyLimits:dailyLimits(),today:intake};
-    await upsert('app_state',[{key:'overview',value:{counts,jobs:[],generatedAt:meta?.generatedAt,cohorts:Object.keys(meta?.counts||{}),demo:false,storageMode:compact()?'serving-only':'full',schedule,syncedAt:new Date().toISOString()}}]);
+    let io=null;
+    try{
+     const {rows:[position]}=await remote.query('SELECT pg_current_wal_lsn()::text AS lsn,pg_database_size(current_database())::bigint AS bytes');
+     const daily=nextDailyIo((await rows("SELECT value FROM app_state WHERE key='daily_io'"))[0]?.value,new Date(),position.lsn,position.bytes);
+     await db.query("INSERT INTO app_state(key,value) VALUES('daily_io',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[JSON.stringify(daily.state)]);
+     io=daily.io;
+    }catch(error){console.error('Daily IO line skipped:',error.message);}
+    await upsert('app_state',[{key:'overview',value:{counts,jobs:[],generatedAt:meta?.generatedAt,cohorts:Object.keys(meta?.counts||{}),demo:false,storageMode:compact()?'serving-only':'full',schedule,io,syncedAt:new Date().toISOString()}}]);
     lastCountsAt=Date.now();
    }catch(error){console.error('Sync totals refresh deferred:',error.message);}
   }
