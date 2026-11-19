@@ -12,13 +12,13 @@ test('every finished request is reported, not only the oldest ten',()=>{
  assert.equal(actions.filter(a=>a.type==='requeue').length,12);
  assert.deepEqual(actions.find(a=>a.request.id==='late'),{type:'finish',request:requests.at(-1),status:'complete'});
 });
-test('results must be published after the job ended, not after it was created',()=>{
+test('a job that ended after the last snapshot is published on demand; otherwise it just finishes',()=>{
  const job={id:'j1',status:'partial',created_at:'2026-11-03T00:00:00Z',finished_at:'2026-11-19T19:15:00Z'};
- assert.deepEqual(lookupActions([request('r','j1')],[job],published),[]);
+ assert.deepEqual(lookupActions([request('r','j1')],[job],published).map(a=>[a.type,a.status]),[['publish','partial']]);
  assert.deepEqual(lookupActions([request('r','j1')],[job],{generatedAt:'2026-11-19T19:30:00Z'}).map(a=>a.status),['partial']);
 });
-test('running jobs, missing snapshots and requests without a job are left alone',()=>{
+test('running jobs and requests without a job are left alone; no snapshot means publish on demand',()=>{
  assert.deepEqual(lookupActions([request('r','j1')],[{id:'j1',status:'running',created_at:new Date()}],published),[]);
- assert.deepEqual(lookupActions([request('r','j1')],[{id:'j1',status:'complete',created_at:new Date(0),finished_at:null}],null),[]);
+ assert.deepEqual(lookupActions([request('r','j1')],[{id:'j1',status:'complete',created_at:new Date(0),finished_at:null}],null).map(a=>a.type),['publish']);
  assert.deepEqual(lookupActions([{id:'q',local_job_id:null}],[],published),[]);
 });
