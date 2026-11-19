@@ -83,15 +83,19 @@ export const rows = async (sql,args=[]) => (await (await database()).query(sql,a
 export async function putManager(m) {
   if(!m?.user_id) return;
   await (await database()).query(`INSERT INTO managers(id,username,display_name,avatar) VALUES($1,$2,$3,$4)
-    ON CONFLICT(id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,avatar=excluded.avatar,updated_at=now()`,
+    ON CONFLICT(id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,avatar=excluded.avatar,updated_at=now()
+    WHERE (managers.username,managers.display_name,managers.avatar) IS DISTINCT FROM (excluded.username,excluded.display_name,excluded.avatar)`,
     [String(m.user_id),m.username||m.display_name||String(m.user_id),m.display_name||null,m.avatar||null]);
 }
 
+// updated_at is when the name or avatar last changed; re-seeing an unchanged manager writes nothing
+// (and so queues nothing for the cloud sync).
 export async function putManagers(managers) {
   const valid=managers.filter(m=>m?.user_id).map(m=>({id:String(m.user_id),username:m.username||m.display_name||String(m.user_id),display_name:m.display_name||null,avatar:m.avatar||null}));
   const unique=[...new Map(valid.map(m=>[m.id,m])).values()];
   if(!unique.length)return;
   await (await database()).query(`INSERT INTO managers(id,username,display_name,avatar)
     SELECT id,username,display_name,avatar FROM jsonb_to_recordset($1::jsonb) AS x(id TEXT,username TEXT,display_name TEXT,avatar TEXT)
-    ON CONFLICT(id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,avatar=excluded.avatar,updated_at=now()`,[JSON.stringify(unique)]);
+    ON CONFLICT(id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,avatar=excluded.avatar,updated_at=now()
+    WHERE (managers.username,managers.display_name,managers.avatar) IS DISTINCT FROM (excluded.username,excluded.display_name,excluded.avatar)`,[JSON.stringify(unique)]);
 }

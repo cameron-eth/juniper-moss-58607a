@@ -103,7 +103,8 @@ export async function workOne({preferDiscovery=false,preferRefresh=false,lane=nu
         const owner=r.owner_id&&ids.has(String(r.owner_id))&&!(r.co_owners?.length)?String(r.owner_id):null;
         if(owner) owners.set(r.roster_id,owner);
         await db.query(`INSERT INTO memberships(league_id,roster_id,manager_id,raw) VALUES($1,$2,$3,$4)
-          ON CONFLICT(league_id,roster_id) DO UPDATE SET manager_id=excluded.manager_id,raw=excluded.raw`,[t.entity,r.roster_id,owner,JSON.stringify(r)]);
+          ON CONFLICT(league_id,roster_id) DO UPDATE SET manager_id=excluded.manager_id,raw=excluded.raw
+          WHERE (memberships.manager_id,memberships.raw) IS DISTINCT FROM (excluded.manager_id,excluded.raw)`,[t.entity,r.roster_id,owner,JSON.stringify(r)]);
       }
       if(league.eligible) {
         const state=await sleeper('state/nfl');

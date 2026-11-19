@@ -5,10 +5,13 @@ const {database}=await import('../src/db.js');
 const {publishRankings,rankingPage,managerRankings}=await import('../src/ranking-store.js');
 const {partitionSnapshotTable,ensureRunPartition,dropRunPartitions,isPartitioned,partitionName,runLiteral}=await import('../src/cloud-snapshots.js');
 const career=n=>Array.from({length:n},(_,i)=>({id:'m'+String(i).padStart(3,'0'),username:'user'+i,cohort:'redraft',rank:i+1,score:90-i/10,games:40,provisional:false}));
-// The cloud sync writes snapshot rows with this statement shape (src/cloud-sync.js writeRemote).
-const upsertRows=(client,records)=>client.query(`INSERT INTO ranking_rows SELECT * FROM jsonb_populate_recordset(NULL::ranking_rows,$1::jsonb)
- ON CONFLICT(run_id,cohort,manager_id) DO UPDATE SET ranked=excluded.ranked,rank=excluded.rank,score=excluded.score,games=excluded.games,provisional=excluded.provisional,payload=excluded.payload
- WHERE to_jsonb(ranking_rows) IS DISTINCT FROM to_jsonb(excluded)`,[JSON.stringify(records)]);
+// The cloud sync writes snapshot rows with this statement (src/cloud-upsert.js).
+const {upsertSql}=await import('../src/cloud-upsert.js');
+const upsertRows=async(client,records)=>{
+ const columns=(await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='ranking_rows' ORDER BY ordinal_position")).rows.map(r=>r.column_name);
+ const result=await client.query(upsertSql('ranking_rows',['run_id','cohort','manager_id'],columns),[JSON.stringify(records)]);
+ return {rowCount:result.rows[0].changed};
+};
 test('run ids are validated before they reach DDL',()=>{
  assert.equal(runLiteral('2026-11-18T21:52:46.708Z'),"'2026-11-18T21:52:46.708Z'");
  assert.throws(()=>runLiteral("x'); DROP TABLE app_state; --"),/Invalid/);
