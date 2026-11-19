@@ -139,5 +139,5 @@ export async function workOne({preferDiscovery=false,preferRefresh=false,lane=nu
   } finally {clearInterval(heartbeat);}
   await db.query(`UPDATE jobs SET status=CASE WHEN EXISTS(SELECT 1 FROM tasks WHERE job_id=$1 AND status='failed') THEN 'partial' ELSE 'complete' END
     WHERE id=$1 AND status='running' AND NOT EXISTS(SELECT 1 FROM tasks WHERE job_id=$1 AND status IN ('pending','processing'))`,[job.id]);
-  return {discoveryOnly:!!job.config.discoveryOnly};
+  return {discoveryOnly:!!job.config.discoveryOnly,kind:t.kind};
 }
