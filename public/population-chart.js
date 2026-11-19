@@ -28,14 +28,14 @@ function draw(){
  const visible=data.slice(0,Number(slider.value)),L=48,R=width-18,T=36,B=height-58,CX=(L+R)/2,CY=(T+B)/2;
  let extent=10;for(const m of visible)extent=Math.max(extent,Math.abs(m.winPct-m.allPlayWinPct));extent=Math.ceil(extent);
  ['#f7eee6','#e9f1eb','#f0eeee','#edf0ec'].forEach((color,i)=>{ctx.fillStyle=color;ctx.fillRect(i%2?CX:L,i<2?T:CY,(R-L)/2,(B-T)/2);});
- ctx.strokeStyle='#aaa';ctx.setLineDash([4,4]);ctx.beginPath();ctx.moveTo(CX,T);ctx.lineTo(CX,B);ctx.moveTo(L,CY);ctx.lineTo(R,CY);ctx.stroke();ctx.setLineDash([]);
- ctx.fillStyle='#655f59';ctx.font='11px sans-serif';ctx.textAlign='left';ctx.fillText('Bad / lucky',L+8,T+16);ctx.fillText('Bad / unlucky',L+8,B-10);ctx.textAlign='right';ctx.fillText('Good / lucky',R-8,T+16);ctx.fillText('Good / unlucky',R-8,B-10);
+ ctx.strokeStyle='#475569';ctx.setLineDash([4,4]);ctx.beginPath();ctx.moveTo(CX,T);ctx.lineTo(CX,B);ctx.moveTo(L,CY);ctx.lineTo(R,CY);ctx.stroke();ctx.setLineDash([]);
+ ctx.fillStyle='#94a3b8';ctx.font='11px sans-serif';ctx.textAlign='left';ctx.fillText('Bad / lucky',L+8,T+16);ctx.fillText('Bad / unlucky',L+8,B-10);ctx.textAlign='right';ctx.fillText('Good / lucky',R-8,T+16);ctx.fillText('Good / unlucky',R-8,B-10);
  ctx.fillText('+'+extent,L-8,T+4);ctx.fillText('0',L-8,CY+4);ctx.fillText('−'+extent,L-8,B);ctx.textAlign='center';ctx.fillText('0%',L,B+20);ctx.fillText('50%',CX,B+20);ctx.fillText('100%',R,B+20);ctx.fillText('All-play win rate',CX,height-10);ctx.save();ctx.translate(12,CY);ctx.rotate(-Math.PI/2);ctx.fillText('Schedule luck (percentage points)',0,0);ctx.restore();
  points=[];bins=new Map();coordinateCounts=new Map();
- const groups=[[],[],[],[]],colors=['#bc641e','#2471ad','#59616b','#087f75'];
+ const groups=[[],[],[],[]],colors=['#f59e0b','#60a5fa','#94a3b8','#2dd4bf'];
  visible.forEach((m,i)=>{const x=L+m.allPlayWinPct/100*(R-L),y=CY-(m.winPct-m.allPlayWinPct)/extent*(CY-T);points.push({x,y,m});const coordinateKey=m.allPlayWinPct+','+m.winPct;coordinateCounts.set(coordinateKey,(coordinateCounts.get(coordinateKey)||0)+1);const key=Math.floor(x/16)+','+Math.floor(y/16);if(!bins.has(key))bins.set(key,[]);bins.get(key).push(i);groups[(m.winPct-m.allPlayWinPct>=0?0:2)+(m.allPlayWinPct>50?1:0)].push({x,y});});
  const radius=visible.length>10000?1.8:3;
- groups.forEach((group,i)=>{ctx.beginPath();for(const {x,y} of group){ctx.moveTo(x+radius,y);ctx.arc(x,y,radius,0,Math.PI*2);}ctx.fillStyle=colors[i];ctx.globalAlpha=visible.length>10000?.65:.88;ctx.fill();ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.lineWidth=.55;ctx.stroke();});
+ groups.forEach((group,i)=>{ctx.beginPath();for(const {x,y} of group){ctx.moveTo(x+radius,y);ctx.arc(x,y,radius,0,Math.PI*2);}ctx.fillStyle=colors[i];ctx.globalAlpha=visible.length>10000?.65:.88;ctx.fill();ctx.globalAlpha=1;ctx.strokeStyle='#0f172a';ctx.lineWidth=.55;ctx.stroke();});
  $('#population-value').textContent=fmt(slider.value);
  $('#population-status').textContent=`${fmt(visible.length)} plotted · ${fmt(total)} with scoring data in this format. Discovered users without scoring history are excluded.`;
 }

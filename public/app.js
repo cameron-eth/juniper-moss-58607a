@@ -19,7 +19,7 @@ function decorateMetrics(root=document){
   if(metricHelp[label])el.insertAdjacentHTML('beforeend',helpLabel('',label));
  }
 }
-const colors=['#2463b5','#85968b','#df7958','#0ba480','#08785e','#2475d9','#b78a21','#ba4c89','#65845b','#596b94'];
+const colors=['#60a5fa','#94a3b8','#fb923c','#4ade80','#2dd4bf','#38bdf8','#facc15','#f472b6','#a3e635','#596b94'];
 const labelsV8={winning:'Winning',quality:'Quality wins',schedule:'Schedule-adjusted performance',scoring:'Normalized scoring',lineup:'MaxPF efficiency',consistency:'Consistency',league:'League strength',championships:'Championships',playoffs:'Playoff appearances',margin:'Scoring margin',pfpa:'PF / PA'};
 const labels={...labelsV8,schedule:'Opponents',scoring:'All-play performance'};
 let rankingCursors=[''],rankingPageIndex=0,nextRankingCursor=null,chartManagers=[],rankingRequest=0;
