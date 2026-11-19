@@ -1,4 +1,4 @@
-import {rankingComputationActive} from './service.js';
+import {rankingComputationActive,computeManager} from './service.js';
 import {selectBatch,transferBatch} from './sync-batch.js';
 import {createHash} from 'node:crypto';
 import {servingTables,servingRecord} from './cloud-records.js';
@@ -8,6 +8,7 @@ import {database,rows} from './db.js';
 import {requestLookup} from './lookup.js';
 import {lookupActions} from './lookup-requests.js';
 import {upsertSql} from './cloud-upsert.js';
+import {placeProfile} from './profile-placement.js';
 import {dailyLimits,publishHourUtc,intakeFor} from './schedule.js';
 import {rankingMeta} from './ranking-store.js';
 import {snapshotTables as partitionedSnapshots,isPartitioned,ensureRunPartition,dropRunPartitions,runPartitionExists} from './cloud-snapshots.js';
@@ -95,9 +96,21 @@ async function processRequests(){
  // Do not finish a request before a ranking snapshot containing its results reaches the cloud.
  const published=(await remote.query("SELECT value FROM app_state WHERE key='rankings'")).rows[0]?.value;
  for(const action of lookupActions(tracked,jobs,published)){
-  if(action.type==='requeue')await remote.query("UPDATE lookup_requests SET status='queued',local_job_id=NULL WHERE id=$1 AND local_job_id=$2",[action.request.id,action.request.local_job_id]);
-  else await remote.query('UPDATE lookup_requests SET status=$2 WHERE id=$1',[action.request.id,action.status]);
+  if(action.type==='requeue'){await remote.query("UPDATE lookup_requests SET status='queued',local_job_id=NULL WHERE id=$1 AND local_job_id=$2",[action.request.id,action.request.local_job_id]);continue;}
+  if(action.type==='publish'){
+   // On failure the request waits for the next daily publish instead.
+   try{await publishProfile(action.request.manager_id,published);}
+   catch(error){console.error('Profile publish deferred:',error.message);continue;}
+  }
+  await remote.query('UPDATE lookup_requests SET status=$2 WHERE id=$1',[action.request.id,action.status]);
  }
+}
+// Lookups don't wait for the daily publish: compute this one manager and write only their 1-2 rows
+// into the published run (src/profile-placement.js).
+async function publishProfile(managerId,published){
+ if(!managerId||!published?.runId)throw Error('No published ranking run');
+ const records=await placeProfile((sql,args)=>remote.query(sql,args),published.runId,managerId,await computeManager(managerId));
+ if(records.length)await upsert('ranking_rows',records);
 }
 async function syncLatestRankings(deadline){
  const meta=await rankingMeta();if(!meta.runId)return;
