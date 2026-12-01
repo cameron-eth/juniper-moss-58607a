@@ -1,0 +1,11 @@
+node_modules
+data
+backups
+logs
+.env
+.env*
+.git
+.vercel
+*.log
+public/recovery
+__pycache__
