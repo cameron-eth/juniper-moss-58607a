@@ -1,7 +1,8 @@
 # The Sleeper Rank worker (CLOUD.md): crawler, ranking, cloud sync and lookup dispatch, in runs of
-# about 5h45m. Hourly triggers queue behind the running one (one pending at most), so a new run
-# starts as soon as the last ends. Its data lives in Supabase: the `sleeper_worker` schema (raw
-# history, crawl queue) and the `sleeper_rank` serving schema First Ballot reads.
+# about 5h45m. Each run that worked queues the next when it ends; the hourly trigger is a backstop
+# (one pending at most), so a new run starts as soon as the last ends. Its data lives in Supabase:
+# the `sleeper_worker` schema (raw history, crawl queue) and the `sleeper_rank` serving schema
+# First Ballot reads.
 name: worker
 
 on:
@@ -48,5 +49,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/worker.yml/enable" || true
       - name: Run the worker
+        id: work
         # SIGTERM at 5h40m lets both processes close their connections; the next run carries on.
-        run: timeout --signal=TERM --kill-after=120 340m node scripts/cloud-start.js || [ $? -eq 124 ]
+        run: |
+          start=$(date +%s)
+          set +e
+          timeout --signal=TERM --kill-after=120 340m node scripts/cloud-start.js
+          code=$?
+          echo "minutes=$(( ($(date +%s) - start) / 60 ))" >> "$GITHUB_OUTPUT"
+          [ "$code" -eq 0 ] || [ "$code" -eq 124 ]
+      - name: Queue the next run
+        # Runs chain without depending on GitHub's scheduler, which can be late or skip runs (the
+        # first schedule after the rename never fired). A run started by GITHUB_TOKEN is allowed for
+        # workflow_dispatch; the concurrency group holds it until this one ends. Skipped when the
+        # run was cancelled, so cancelling a run (and disabling the workflow) stops the worker. Only
+        # after 30 minutes of work: a worker that will not start (an unfinished copy) or keeps
+        # failing at once falls back to the hourly trigger instead of re-queuing every minute.
+        if: ${{ !cancelled() && fromJSON(steps.work.outputs.minutes || '0') >= 30 }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/actions/workflows/worker.yml/dispatches" -f ref=main

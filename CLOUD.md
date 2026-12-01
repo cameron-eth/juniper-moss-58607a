@@ -7,7 +7,7 @@ data in First Ballot's Supabase. No computer of ours has to be on.
 |---|---|
 | Worker database: raw history, crawl queue, sync state | Supabase schema `sleeper_worker`, role `sleeper_worker` (`sql/worker-schema.sql`) |
 | Serving copy: directory, rankings, lookups | Supabase schema `sleeper_rank`, role `sleeper_rank` (unchanged) |
-| Compute | `.github/workflows/worker.yml`: runs of about 5h45m, queued back to back by an hourly trigger |
+| Compute | `.github/workflows/worker.yml`: runs of about 5h45m; each run that worked 30+ minutes queues the next, with an hourly trigger as backstop |
 | Secrets | Actions secrets `WORKER_DATABASE_URL` and `SYNC_DATABASE_URL` (session pooler; runners have no IPv6) |
 
 The `sleeper_worker` role can only use its own schema: not `public` (First Ballot) and not
@@ -60,7 +60,9 @@ password or connection string.
 - **Health:** First Ballot's `/api/data-health` alerts when lookups wait over 3 hours or the last
   sync is stale (`sleeper_rank_pipeline_health()`).
 - **Change a setting:** edit `env` in `worker.yml` (takes effect next run).
-- **Stop it:** Actions → worker → Disable workflow, and cancel the running run.
+- **Stop it:** Actions → worker → Disable workflow, then cancel the running run and any queued one
+  (a cancelled run does not queue another; a queued run would re-enable the schedule).
+- **Start it:** Actions → worker → Run workflow (after enabling it).
 - **Size:** `select pg_size_pretty(pg_database_size(current_database()))` in Supabase.
 
 ## Known limits
