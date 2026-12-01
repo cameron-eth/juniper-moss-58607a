@@ -1,0 +1,52 @@
+# The Sleeper Rank worker (CLOUD.md): crawler, ranking, cloud sync and lookup dispatch, in runs of
+# about 5h45m. Hourly triggers queue behind the running one (one pending at most), so a new run
+# starts as soon as the last ends. Its data lives in Supabase: the `sleeper_worker` schema (raw
+# history, crawl queue) and the `sleeper_rank` serving schema First Ballot reads.
+name: worker
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sleeper-rank-worker
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write # keep this schedule enabled (GitHub disables schedules after 60 quiet days)
+
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      DATABASE_URL: ${{ secrets.WORKER_DATABASE_URL }}
+      SYNC_DATABASE_URL: ${{ secrets.SYNC_DATABASE_URL }}
+      DATABASE_INITIALIZED: '0'
+      CLOUD_SERVING_ONLY: '1'
+      # The sync pauses, and skips publishing a ranking, past this many MB for the whole Supabase
+      # database, which now also holds the worker's history (about 5 GB after the copy). 9 GB on the
+      # 16 GB disk leaves room for write-ahead log (up to 4 GB) and a ranking run (Devin, #12).
+      CLOUD_SYNC_MAX_MB: '9216'
+      SLEEPER_SPLIT_BUDGET: '1'
+      SLEEPER_REQUESTS_PER_MINUTE: '950'
+      SLEEPER_DISCOVERY_RPM: '200'
+      HOST: 127.0.0.1
+      PORT: '3000'
+      WORKER_HEAP_MB: '8192'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --omit=dev
+      - name: Keep the schedule enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/worker.yml/enable" || true
+      - name: Run the worker
+        # SIGTERM at 5h40m lets both processes close their connections; the next run carries on.
+        run: timeout --signal=TERM --kill-after=120 340m node scripts/cloud-start.js || [ $? -eq 124 ]
