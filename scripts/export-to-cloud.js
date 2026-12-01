@@ -22,7 +22,7 @@ import {PGlite} from '@electric-sql/pglite';
 import pg from 'pg';
 import {postgresOptions} from '../src/postgres.js';
 
-export const DEFAULT_SKIP = ['api_cache', 'task_totals', 'export_progress'];
+export const DEFAULT_SKIP = ['api_cache', 'task_totals', 'export_progress', 'export_complete'];
 const FORBIDDEN_SCHEMAS = ['public', 'sleeper_rank'];
 const CHUNK_ROWS = Number(process.env.EXPORT_CHUNK_ROWS || 2000);
 export const RUN_TABLES = ['ranking_rows', 'league_ranking_rows'];
@@ -196,9 +196,19 @@ async function copyTable(source, target, table, shape, args) {
   if (!shape.keys.length) throw Error(`${table} has no primary key; cannot copy it resumably`);
   let cursor = progress?.cursor ?? null;
   if (!progress) {
-    // First chunk: clear rows the schema code seeds (telemetry_meta, request_budget, app_migrations).
-    await target.query(`DELETE FROM ${quote(table)}`);
-    await target.query('INSERT INTO export_progress(table_name) VALUES ($1)', [table]);
+    // Ceiling first, so a stop never leaves a table cleared but unrecorded (Devin, #12).
+    if ((await databaseBytes(target)) > args.maxDbGb * 1024 ** 3) return 'ceiling';
+    // Clear rows the schema code seeds (telemetry_meta, request_budget, app_migrations) and record
+    // the table in one step: a resume then never meets a cleared table it does not know about.
+    await target.query('BEGIN');
+    try {
+      await target.query(`DELETE FROM ${quote(table)}`);
+      await target.query('INSERT INTO export_progress(table_name) VALUES ($1)', [table]);
+      await target.query('COMMIT');
+    } catch (error) {
+      await target.query('ROLLBACK');
+      throw error;
+    }
   }
   let copied = 0;
   for (let chunk = 0; ; chunk++) {
@@ -248,11 +258,20 @@ async function apply(source, args) {
   try {
     const where = await guardTarget(target);
     console.log(`Target: schema ${where.schema} as ${where.role}. Ceiling: ${args.maxDbGb} GB for the whole database (now ${gb(await databaseBytes(target))}).`);
-    // The worker's own schema code creates its tables, indexes and triggers in the target.
-    process.env.DATABASE_URL = url;
-    const {database} = await import('../src/db.js');
-    await (await database()).close();
+    // The worker's own schema code creates its tables, indexes and triggers in the target, on the
+    // first attempt only. On a resume the copy has replaced rows that code seeds and checks
+    // (app_migrations, request_budget), so running it again would re-seed or re-create (Devin, #12).
+    const {rows: [started]} = await target.query("SELECT to_regclass('export_progress') IS NOT NULL AS yes");
+    if (!started.yes) {
+      process.env.DATABASE_URL = url;
+      const {database} = await import('../src/db.js');
+      await (await database()).close();
+    }
     await target.query('CREATE TABLE IF NOT EXISTS export_progress(table_name TEXT PRIMARY KEY, cursor JSONB, copied BIGINT NOT NULL DEFAULT 0, done BOOLEAN NOT NULL DEFAULT false)');
+    // The worker starts only on this marker (scripts/cloud-start.js). It is withdrawn while a copy
+    // runs and written once every table is counted and the copy is finalized.
+    await target.query('CREATE TABLE IF NOT EXISTS export_complete(finished_at TIMESTAMPTZ NOT NULL, tables INT NOT NULL)');
+    await target.query('DELETE FROM export_complete');
     const {tables, foreignKeys} = await sourceTables(source);
     const runId = await publishedRun(source);
     args.filter = (table) => rowFilter(table, args, runId);
@@ -276,6 +295,7 @@ async function apply(source, args) {
       for (const table of order) await target.query(`ALTER TABLE ${quote(table)} ENABLE TRIGGER USER`);
     }
     await finish(target);
+    await target.query('INSERT INTO export_complete(finished_at, tables) VALUES (now(), $1)', [order.length]);
     console.log(`\nAll ${order.length} tables copied and counted. Database now ${gb(await databaseBytes(target))}.`);
     return true;
   } finally {

@@ -26,6 +26,10 @@ jobs:
       SYNC_DATABASE_URL: ${{ secrets.SYNC_DATABASE_URL }}
       DATABASE_INITIALIZED: '0'
       CLOUD_SERVING_ONLY: '1'
+      # The sync pauses, and skips publishing a ranking, past this many MB for the whole Supabase
+      # database, which now also holds the worker's history (about 5 GB after the copy). 9 GB on the
+      # 16 GB disk leaves room for write-ahead log (up to 4 GB) and a ranking run (Devin, #12).
+      CLOUD_SYNC_MAX_MB: '9216'
       SLEEPER_SPLIT_BUDGET: '1'
       SLEEPER_REQUESTS_PER_MINUTE: '950'
       SLEEPER_DISCOVERY_RPM: '200'

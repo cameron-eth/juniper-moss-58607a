@@ -20,8 +20,9 @@ export function startProblem(env, state = null) {
   if (!state) return null;
   if (state.schema !== WORKER_SCHEMA) return `DATABASE_URL logs in to schema ${state.schema}, not ${WORKER_SCHEMA}`;
   if (env.SLEEPER_ALLOW_EMPTY === '1') return null;
-  if (!state.exported) return 'the worker schema has no copied history yet (scripts/export-to-cloud.js)';
-  if (state.pendingTables > 0) return `the copy is unfinished: ${state.pendingTables} tables left (run scripts/export-to-cloud.js again)`;
+  // Only the exporter's completion marker counts: per-table progress cannot show tables a stopped
+  // copy never reached, nor its unfinished finalization (Devin, #12).
+  if (!state.complete) return 'the worker schema has no finished copy yet (scripts/export-to-cloud.js, run again to resume)';
   return null;
 }
 
@@ -29,10 +30,10 @@ async function schemaState(url) {
   const db = new pg.Client(postgresOptions(url));
   await db.connect();
   try {
-    const {rows: [where]} = await db.query("SELECT current_schema() AS schema, to_regclass('export_progress') IS NOT NULL AS exported");
-    if (!where.exported) return {...where, pendingTables: 0};
-    const {rows: [pending]} = await db.query('SELECT count(*)::int AS n FROM export_progress WHERE NOT done');
-    return {...where, pendingTables: pending.n};
+    const {rows: [where]} = await db.query("SELECT current_schema() AS schema, to_regclass('export_complete') IS NOT NULL AS marked");
+    if (!where.marked) return {schema: where.schema, complete: false};
+    const {rows: [done]} = await db.query('SELECT count(*) > 0 AS complete FROM export_complete');
+    return {schema: where.schema, complete: done.complete};
   } finally {
     await db.end();
   }
