@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS managers (
     cohort TEXT NOT NULL, eligible BOOLEAN NOT NULL, exclusion TEXT, raw JSONB NOT NULL,
     coverage TEXT DEFAULT 'pending', synced_at TIMESTAMPTZ);
   CREATE INDEX IF NOT EXISTS leagues_season ON leagues(season);
+  CREATE INDEX IF NOT EXISTS leagues_backlog ON leagues(coverage,season DESC,id) WHERE eligible;
   CREATE TABLE IF NOT EXISTS memberships (
     league_id TEXT REFERENCES leagues(id), roster_id INT, manager_id TEXT REFERENCES managers(id),
     raw JSONB NOT NULL, PRIMARY KEY(league_id,roster_id));
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS managers (
     a TEXT REFERENCES managers(id), b TEXT REFERENCES managers(id), points_a DOUBLE PRECISION, points_b DOUBLE PRECISION,
     phase TEXT NOT NULL, cohort TEXT NOT NULL, CHECK(a <> b));
   CREATE INDEX IF NOT EXISTS games_time ON games(season,week);
+  CREATE INDEX IF NOT EXISTS games_league_week ON games(league_id,week);
   CREATE TABLE IF NOT EXISTS weekly_scores (
     league_id TEXT REFERENCES leagues(id), week INT NOT NULL, roster_id INT NOT NULL,
     manager_id TEXT, points DOUBLE PRECISION NOT NULL, max_points DOUBLE PRECISION, PRIMARY KEY(league_id,week,roster_id));
