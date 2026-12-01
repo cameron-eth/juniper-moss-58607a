@@ -1,7 +1,9 @@
 // One-time copy of the worker's PGlite database into its own Supabase schema (CLOUD.md), so the
 // cloud worker carries on from the laptop's raw history instead of re-downloading it.
 //
-//   node scripts/export-to-cloud.js --source <pglite-dir>                  sizes only, writes nothing
+//   node scripts/export-to-cloud.js --source <pglite-dir> [--exact]        sizes only, writes nothing
+//     --exact also counts every row and measures live data (PGlite has no autovacuum, so deleted
+//     rows still take disk space; the physical size overstates what a copy holds)
 //   WORKER_DATABASE_URL=… node scripts/export-to-cloud.js --source <dir> --apply --max-db-gb <n>
 //
 // Safety:
@@ -14,6 +16,8 @@
 //   the copy stops cleanly. Re-running resumes where it stopped (export_progress in the target).
 // - Tables load parents first, with the worker's own triggers off; task_totals is recomputed and
 //   sequences moved past the copied ids at the end. api_cache (24-hour Sleeper responses) is skipped.
+// - --current-ranking-only copies only the published ranking run of ranking_rows and
+//   league_ranking_rows (the worker deletes older runs when it publishes; see src/ranking-store.js).
 import {PGlite} from '@electric-sql/pglite';
 import pg from 'pg';
 import {postgresOptions} from '../src/postgres.js';
@@ -21,14 +25,17 @@ import {postgresOptions} from '../src/postgres.js';
 export const DEFAULT_SKIP = ['api_cache', 'task_totals', 'export_progress'];
 const FORBIDDEN_SCHEMAS = ['public', 'sleeper_rank'];
 const CHUNK_ROWS = Number(process.env.EXPORT_CHUNK_ROWS || 2000);
+export const RUN_TABLES = ['ranking_rows', 'league_ranking_rows'];
 const quote = (name) => '"' + String(name).replaceAll('"', '""') + '"';
 
 export function parseArgs(argv) {
-  const args = {apply: false, skip: [...DEFAULT_SKIP], source: null, maxDbGb: null, pauseMs: 50};
+  const args = {apply: false, exact: false, currentRankingOnly: false, skip: [...DEFAULT_SKIP], source: null, maxDbGb: null, pauseMs: 50};
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--apply') args.apply = true;
     else if (flag === '--source') args.source = argv[++i];
+    else if (flag === '--exact') args.exact = true;
+    else if (flag === '--current-ranking-only') args.currentRankingOnly = true;
     else if (flag === '--max-db-gb') args.maxDbGb = Number(argv[++i]);
     else if (flag === '--pause-ms') args.pauseMs = Number(argv[++i]);
     else if (flag === '--skip') args.skip.push(...argv[++i].split(','));
@@ -55,14 +62,24 @@ export function loadOrder(tables, foreignKeys) {
   return order;
 }
 
+/** The rows of `table` to copy: with --current-ranking-only, ranking tables keep the published run. */
+export function rowFilter(table, args, runId) {
+  if (!args.currentRankingOnly || !RUN_TABLES.includes(table)) return null;
+  if (!runId) throw Error('--current-ranking-only: no published ranking run in app_state');
+  if (!/^[A-Za-z0-9:._-]+$/.test(runId)) throw Error(`Unexpected ranking run id: ${runId}`);
+  return `t.run_id = '${runId}'`;
+}
+
 /** The keyset filter for the chunk after `cursor` (text values cast to the key columns' types). */
-export function keysetSql(table, keys, cursor) {
+export function keysetSql(table, keys, cursor, filter = null) {
   // Qualified: the select list also names the keys (as text), and an unqualified ORDER BY would sort
   // by that text, so roster 12 would come before roster 9 and the next page would repeat rows.
   const cols = keys.map((k) => 't.' + quote(k.name)).join(',');
-  const where = cursor
-    ? `WHERE (${cols}) > (${keys.map((k, i) => `$${i + 1}::${k.type}`).join(',')})`
-    : '';
+  const conditions = [
+    ...(cursor ? [`(${cols}) > (${keys.map((k, i) => `$${i + 1}::${k.type}`).join(',')})`] : []),
+    ...(filter ? [filter] : []),
+  ];
+  const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
   const keyText = keys.map((k) => `t.${quote(k.name)}::text AS ${quote(k.name)}`).join(',');
   return `SELECT ${keyText}, row_to_json(t)::text AS j FROM ${quote(table)} t ${where} ORDER BY ${cols} LIMIT ${CHUNK_ROWS}`;
 }
@@ -100,17 +117,48 @@ export function columnType(column) {
 
 const gb = (bytes) => (Number(bytes) >= 1024 ** 3 ? (Number(bytes) / 1024 ** 3).toFixed(2) + ' GB' : (Number(bytes) / 1024 ** 2).toFixed(1) + ' MB');
 
-async function inspect(source, skip) {
+async function publishedRun(source) {
+  const {rows} = await source.query("SELECT value->>'runId' AS run FROM app_state WHERE key = 'rankings'");
+  return rows[0]?.run ?? null;
+}
+
+async function measure(source, table, filter) {
+  // Live rows only: dead rows left by updates and deletes are not counted.
+  const {rows: [m]} = await source.query(`SELECT count(*)::bigint AS n, coalesce(sum(pg_column_size(t.*)), 0)::bigint AS b
+    FROM ${quote(table)} t ${filter ? 'WHERE ' + filter : ''}`);
+  return {rows: Number(m.n), bytes: Number(m.b)};
+}
+
+async function inspect(source, args) {
   const {tables} = await sourceTables(source);
+  const runId = await publishedRun(source);
   let copied = 0;
-  console.log('table'.padEnd(24), 'rows (est.)'.padStart(14), 'size'.padStart(10), ' copy?');
+  let live = 0;
+  console.log(`Published ranking run: ${runId ?? 'none'}\n`);
+  console.log('table'.padEnd(24), (args.exact ? 'rows' : 'rows (est.)').padStart(14), 'on disk'.padStart(10), args.exact ? 'live data'.padStart(10) : '', ' copy?');
   for (const t of tables) {
-    const take = !skip.includes(t.name);
+    const take = !args.skip.includes(t.name);
+    let rows = Number(t.approx_rows) < 0 ? '?' : String(t.approx_rows);
+    let liveBytes = '';
+    if (args.exact && take) {
+      const m = await measure(source, t.name, rowFilter(t.name, args, runId));
+      rows = String(m.rows);
+      live += m.bytes;
+      liveBytes = gb(m.bytes);
+    }
     if (take) copied += Number(t.bytes);
-    console.log(t.name.padEnd(24), (Number(t.approx_rows) < 0 ? '?' : String(t.approx_rows)).padStart(14), gb(t.bytes).padStart(10), take ? ' yes' : ' no');
+    console.log(t.name.padEnd(24), rows.padStart(14), gb(t.bytes).padStart(10), args.exact ? liveBytes.padStart(10) : '', take ? ' yes' : ' no');
+  }
+  if (args.exact) {
+    for (const table of RUN_TABLES.filter((name) => tables.some((t) => t.name === name))) {
+      const {rows: runs} = await source.query(`SELECT run_id, count(*)::bigint AS n FROM ${quote(table)} GROUP BY run_id ORDER BY run_id`);
+      console.log(`${table} runs: ${runs.map((r) => `${r.run_id}${r.run_id === runId ? ' (published)' : ''}: ${r.n}`).join(', ') || 'none'}`);
+    }
   }
   const total = tables.reduce((sum, t) => sum + Number(t.bytes), 0);
-  console.log(`\nWhole database: ${gb(total)}. To copy: ${gb(copied)} (tables and indexes; Postgres sizes come out similar).`);
+  console.log(`\nWhole database on disk: ${gb(total)}. Selected tables on disk: ${gb(copied)}.`);
+  if (args.exact)
+    console.log(`Live data to copy: ${gb(live)}. With indexes, expect roughly ${gb(live * 1.6)} to ${gb(live * 2)} in Supabase (an estimate; the copy reports the real size as it goes).`);
 }
 
 async function guardTarget(target) {
@@ -155,7 +203,7 @@ async function copyTable(source, target, table, shape, args) {
   let copied = 0;
   for (let chunk = 0; ; chunk++) {
     if (chunk % 10 === 0 && (await databaseBytes(target)) > args.maxDbGb * 1024 ** 3) return 'ceiling';
-    const {rows} = await source.query(keysetSql(table, shape.keys, cursor), cursor ?? []);
+    const {rows} = await source.query(keysetSql(table, shape.keys, cursor, args.filter(table)), cursor ?? []);
     if (!rows.length) break;
     const json = '[' + rows.map((r) => r.j).join(',') + ']';
     const last = rows.at(-1);
@@ -173,7 +221,7 @@ async function copyTable(source, target, table, shape, args) {
     if (copied % (CHUNK_ROWS * 25) === 0) console.log(`  ${table}: ${copied} rows this run`);
     if (args.pauseMs) await new Promise((r) => setTimeout(r, args.pauseMs));
   }
-  const sourceCount = Number((await source.query(`SELECT count(*)::bigint AS n FROM ${quote(table)}`)).rows[0].n);
+  const sourceCount = (await measure(source, table, args.filter(table))).rows;
   const targetCount = Number((await target.query(`SELECT count(*)::bigint AS n FROM ${quote(table)}`)).rows[0].n);
   if (sourceCount !== targetCount) throw Error(`${table}: ${targetCount} rows copied of ${sourceCount}`);
   await target.query('UPDATE export_progress SET done = true WHERE table_name = $1', [table]);
@@ -206,6 +254,9 @@ async function apply(source, args) {
     await (await database()).close();
     await target.query('CREATE TABLE IF NOT EXISTS export_progress(table_name TEXT PRIMARY KEY, cursor JSONB, copied BIGINT NOT NULL DEFAULT 0, done BOOLEAN NOT NULL DEFAULT false)');
     const {tables, foreignKeys} = await sourceTables(source);
+    const runId = await publishedRun(source);
+    args.filter = (table) => rowFilter(table, args, runId);
+    if (args.currentRankingOnly) console.log(`Ranking tables: published run ${runId} only.`);
     const order = loadOrder(tables.map((t) => t.name).filter((t) => !args.skip.includes(t)), foreignKeys);
     const shapes = new Map();
     for (const table of order) {
@@ -238,7 +289,7 @@ async function main() {
   await source.waitReady;
   await source.exec('SET default_transaction_read_only = on');
   try {
-    if (!args.apply) return await inspect(source, args.skip);
+    if (!args.apply) return await inspect(source, args);
     const ok = await apply(source, args);
     if (!ok) process.exitCode = 2;
   } finally {

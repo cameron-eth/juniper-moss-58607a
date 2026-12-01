@@ -31,8 +31,11 @@ password or connection string.
    `python3 scripts/hydrate-local-db.py ~/.local/share/sleeper-rank/rebuilt` (only if files were
    offloaded to iCloud), then
    `cp -cR ~/.local/share/sleeper-rank/rebuilt ~/.local/share/sleeper-rank/rebuilt-export`.
-5. **Sizes:** `node scripts/export-to-cloud.js --source ~/.local/share/sleeper-rank/rebuilt-export`
-   reads only, and prints each table's size and what will be copied (`api_cache` is not).
+5. **Sizes:** `node scripts/export-to-cloud.js --source ~/.local/share/sleeper-rank/rebuilt-export --exact --current-ranking-only`
+   reads only. It prints each table's size on disk, its exact row count and live data size, and the
+   ranking runs present. PGlite never vacuums, so rows the worker deleted (every superseded ranking
+   run, replaced league data) still take disk space: the live size is what a copy holds. `api_cache`
+   is not copied; with `--current-ranking-only`, only the published ranking run is.
 6. **Capacity:** compare that total with the Supabase disk (Dashboard → Project Settings → Compute and
    Disk). The database is about 1.3 GB plus WAL today. Grow the disk first if the copy would pass
    about 80% of it; disk autoscaling grows only once every 6 hours, and a full disk makes the whole
@@ -41,7 +44,7 @@ password or connection string.
    `node scripts/worker-credentials.js --admin-env ~/.local/share/sleeper-rank/supabase.env --sync-env .env.sync --github <owner>/<repo>`
    It sets a fresh password (sent as a SCRAM hash), checks the login, writes `worker.env` (mode 600)
    beside `supabase.env`, and stores both connection strings as Actions secrets.
-8. **Copy:** `set -a; . ~/.local/share/sleeper-rank/worker.env; set +a; node scripts/export-to-cloud.js --source ~/.local/share/sleeper-rank/rebuilt-export --apply --max-db-gb <N>`
+8. **Copy:** `set -a; . ~/.local/share/sleeper-rank/worker.env; set +a; node scripts/export-to-cloud.js --source ~/.local/share/sleeper-rank/rebuilt-export --apply --current-ranking-only --max-db-gb <N>`
    It copies parents first, checks every table's row count, and resumes where it stopped if
    interrupted or if it reaches the ceiling (grow the disk, run it again).
 9. **Settings:** `cut -d= -f1 .env.sync` lists the laptop's setting names; any besides

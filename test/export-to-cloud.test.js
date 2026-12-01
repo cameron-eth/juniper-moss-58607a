@@ -45,3 +45,15 @@ test('keyset pages cover every row once, with numeric keys in numeric order', as
   assert.equal(new Set(seen.map((r) => `${r.league_id}:${r.roster_id}`)).size, 60);
   await db.close();
 });
+
+test('only the published ranking run is copied when asked', async () => {
+  const {rowFilter, RUN_TABLES} = await import('../scripts/export-to-cloud.js');
+  assert.deepEqual(RUN_TABLES, ['ranking_rows', 'league_ranking_rows']);
+  assert.equal(rowFilter('ranking_rows', {currentRankingOnly: false}, 'r1'), null);
+  assert.equal(rowFilter('games', {currentRankingOnly: true}, 'r1'), null);
+  assert.equal(rowFilter('ranking_rows', {currentRankingOnly: true}, '2026-11-19T18:56:13.804Z'), "t.run_id = '2026-11-19T18:56:13.804Z'");
+  assert.throws(() => rowFilter('ranking_rows', {currentRankingOnly: true}, null), /no published ranking run/);
+  assert.throws(() => rowFilter('ranking_rows', {currentRankingOnly: true}, "x' OR '1'='1"), /Unexpected/);
+  const sql = keysetSql('ranking_rows', [{name: 'run_id', type: 'text'}], ['a'], "t.run_id = 'r1'");
+  assert.match(sql, /WHERE \(t\."run_id"\) > \(\$1::text\) AND t\.run_id = 'r1'/);
+});
