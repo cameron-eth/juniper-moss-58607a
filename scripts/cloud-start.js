@@ -1,29 +1,41 @@
-// The cloud worker's entry point (Fly.io, see CLOUD.md): runs what the laptop ran, the web process
-// (crawler, ranking, cloud sync) and the lookup dispatcher, and restarts either 30 s after it exits.
+// The cloud worker's entry point, run by GitHub Actions (.github/workflows/worker.yml, CLOUD.md):
+// the web process (crawler, ranking, cloud sync) and the lookup dispatcher, against the worker's own
+// Supabase schema. Either child is restarted 30 s after it exits; SIGTERM (the run's time limit)
+// stops both cleanly, and the next run carries on from the database.
 //
-// It refuses to start on an empty data volume. PGlite would otherwise create a fresh, empty
-// database there and the worker would start crawling from nothing. Until the copied database is in
-// place it waits, so the machine stays up for the one-time upload. SLEEPER_ALLOW_EMPTY=1 starts
-// from nothing on purpose.
+// It will not start on an empty or half-copied worker schema: until scripts/export-to-cloud.js has
+// finished, it would otherwise start crawling from nothing. SLEEPER_ALLOW_EMPTY=1 starts from
+// nothing on purpose.
 import {spawn} from 'node:child_process';
-import {existsSync} from 'node:fs';
-import {join} from 'node:path';
+import pg from 'pg';
+import {postgresOptions} from '../src/postgres.js';
 
 const RESTART_DELAY_MS = 30_000;
-const WAIT_FOR_DATA_MS = 60_000;
+const WORKER_SCHEMA = 'sleeper_worker';
 
-export function hasDatabase(dir) {
-  return existsSync(join(dir, 'PG_VERSION'));
+/** Why the worker may not start, from its settings and the worker schema's state; null when it may. */
+export function startProblem(env, state = null) {
+  if (!env.DATABASE_URL) return 'DATABASE_URL (the worker schema) is not set';
+  if (!env.SYNC_DATABASE_URL) return 'SYNC_DATABASE_URL (the serving schema) is not set';
+  if (!state) return null;
+  if (state.schema !== WORKER_SCHEMA) return `DATABASE_URL logs in to schema ${state.schema}, not ${WORKER_SCHEMA}`;
+  if (env.SLEEPER_ALLOW_EMPTY === '1') return null;
+  if (!state.exported) return 'the worker schema has no copied history yet (scripts/export-to-cloud.js)';
+  if (state.pendingTables > 0) return `the copy is unfinished: ${state.pendingTables} tables left (run scripts/export-to-cloud.js again)`;
+  return null;
 }
 
-/** Why the worker may not start, or null when it may. */
-export function startProblem(env, exists = hasDatabase) {
-  const dir = env.DATA_DIR;
-  if (!dir) return 'DATA_DIR is not set';
-  if (env.DATABASE_URL) return 'DATABASE_URL is set: the crawler must use its own database on the volume';
-  if (!env.SYNC_DATABASE_URL) return 'SYNC_DATABASE_URL is not set (fly secrets import < .env.sync)';
-  if (!exists(dir) && env.SLEEPER_ALLOW_EMPTY !== '1') return `no database in ${dir} yet: upload it (CLOUD.md)`;
-  return null;
+async function schemaState(url) {
+  const db = new pg.Client(postgresOptions(url));
+  await db.connect();
+  try {
+    const {rows: [where]} = await db.query("SELECT current_schema() AS schema, to_regclass('export_progress') IS NOT NULL AS exported");
+    if (!where.exported) return {...where, pendingTables: 0};
+    const {rows: [pending]} = await db.query('SELECT count(*)::int AS n FROM export_progress WHERE NOT done');
+    return {...where, pendingTables: pending.n};
+  } finally {
+    await db.end();
+  }
 }
 
 const children = new Map();
@@ -47,17 +59,20 @@ function run(name, args) {
 function stop() {
   stopping = true;
   if (!children.size) process.exit(0);
-  // The web process closes PGlite cleanly on SIGTERM (src/server.js).
+  // The web process closes its database pool on SIGTERM (src/server.js); leased tasks expire and
+  // are picked up by the next run.
   for (const child of children.values()) child.kill('SIGTERM');
 }
 
 async function main() {
-  for (let problem = startProblem(process.env); problem; problem = startProblem(process.env)) {
-    if (stopping) return;
-    console.log(`Not starting: ${problem}. Checking again in ${WAIT_FOR_DATA_MS / 1000}s.`);
-    await new Promise((resolve) => setTimeout(resolve, WAIT_FOR_DATA_MS));
+  let problem = startProblem(process.env);
+  if (!problem) problem = startProblem(process.env, await schemaState(process.env.DATABASE_URL));
+  if (problem) {
+    // A notice, not a failure: scheduled runs before the copy is in place simply do nothing.
+    console.log(`::warning::Sleeper Rank worker not started: ${problem}.`);
+    return;
   }
-  const heap = process.env.WORKER_HEAP_MB || '6144';
+  const heap = process.env.WORKER_HEAP_MB || '8192';
   run('worker', [`--max-old-space-size=${heap}`, 'src/server.js']);
   run('dispatcher', ['scripts/dispatch-rank-requests.js']);
 }
@@ -65,5 +80,5 @@ async function main() {
 if (import.meta.url === `file://${process.argv[1]}`) {
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
-  main();
+  main().catch((error) => { console.error(error.message); process.exit(1); });
 }

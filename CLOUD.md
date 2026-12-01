@@ -1,49 +1,70 @@
-# Running the worker on Fly.io
+# Running the worker in the cloud (GitHub Actions + Supabase)
 
-The worker (crawler, ranking, cloud sync to First Ballot's Supabase, and the lookup dispatcher) runs
-on one always-on Fly.io machine instead of a laptop. Nothing about how it works changes: it is the
-same `src/server.js` and `scripts/dispatch-rank-requests.js`, with the same `.env.sync` settings.
+The worker (crawler, ranking, cloud sync, lookup dispatcher) runs on GitHub Actions, and keeps its
+data in First Ballot's Supabase. No computer of ours has to be on.
 
 | Piece | Where |
 |---|---|
-| Worker database (PGlite: queue, raw imports, API cache) | Fly volume `sleeper_data`, mounted at `/data`, database at `/data/live` |
-| Rankings, lookups, sync health | Supabase, `sleeper_rank` schema (unchanged) |
-| Settings | Fly secrets, imported from `.env.sync` |
-| Machine | `sleeper-rank-worker`, San Jose (`sjc`, next to Supabase us-west-1), shared-cpu-4x, 8 GB |
+| Worker database: raw history, crawl queue, sync state | Supabase schema `sleeper_worker`, role `sleeper_worker` (`sql/worker-schema.sql`) |
+| Serving copy: directory, rankings, lookups | Supabase schema `sleeper_rank`, role `sleeper_rank` (unchanged) |
+| Compute | `.github/workflows/worker.yml`: runs of about 5h45m, queued back to back by an hourly trigger |
+| Secrets | Actions secrets `WORKER_DATABASE_URL` and `SYNC_DATABASE_URL` (session pooler; runners have no IPv6) |
 
-The machine has no public port. The web process listens on 127.0.0.1 for the dispatcher only.
+The `sleeper_worker` role can only use its own schema: not `public` (First Ballot) and not
+`sleeper_rank`. It writes the serving copy only through the cloud sync, as the laptop did.
 
-`scripts/cloud-start.js` starts both processes and restarts either 30 seconds after it exits; Fly
-restarts the machine if the supervisor itself dies. It **will not start on an empty volume**, so a
-deploy before the database is uploaded just waits (`Not starting: no database in /data/live`).
-`SLEEPER_ALLOW_EMPTY=1` overrides that, for a deliberate fresh start only.
+`scripts/cloud-start.js` starts the web process (`src/server.js`, `SLEEPER_SPLIT_BUDGET=1`: discovery,
+enrichment and the 09:00 UTC ranking publish) and the dispatcher, restarts either if it exits, and
+stops both cleanly at the run's time limit. **It does nothing until the copy below is complete**, so
+scheduled runs before then end with a warning instead of crawling from an empty schema.
 
-## One-time move from the laptop
+## One-time move from the Mac
 
-1. Stop the local worker and its supervisor (`scripts/run-worker.py`). Two workers must never sync
-   to Supabase at once.
-2. Install flyctl and log in: `fly auth login`.
-3. From this folder: `scripts/fly-setup.sh [database-path] [volume-gb]`. The database path defaults
-   to `~/.local/share/sleeper-rank/rebuilt`; the volume to 40 GB (it must hold the database and its
-   compressed copy during the upload).
+Run on the Mac, in the active code folder (`~/.local/share/sleeper-rank/app`). Nothing here prints a
+password or connection string.
 
-The script creates the app and volume, imports `.env.sync` as secrets, deploys, uploads a
-compressed copy of the database, checks its size, unpacks it beside `/data/live` and moves it into
-place in one step. The worker starts within a minute. Keep the local database until the first
-cloud ranking publishes.
+1. **No worker running:** `pgrep -fl "src/server.js|run-worker|dispatch-rank"` prints nothing.
+2. **Code in GitHub:** `git status` and `git fetch && git diff origin/main --stat` show nothing
+   unpushed. The cloud runs what is in GitHub, so commit and push any local changes to `main` first.
+3. **This branch:** `git fetch origin claude/cloud-worker && git checkout claude/cloud-worker && npm ci`.
+4. **A copy to read from** (APFS clone, instant, no extra space; never read the live directory):
+   `python3 scripts/hydrate-local-db.py ~/.local/share/sleeper-rank/rebuilt` (only if files were
+   offloaded to iCloud), then
+   `cp -cR ~/.local/share/sleeper-rank/rebuilt ~/.local/share/sleeper-rank/rebuilt-export`.
+5. **Sizes:** `node scripts/export-to-cloud.js --source ~/.local/share/sleeper-rank/rebuilt-export`
+   reads only, and prints each table's size and what will be copied (`api_cache` is not).
+6. **Capacity:** compare that total with the Supabase disk (Dashboard → Project Settings → Compute and
+   Disk). The database is about 1.3 GB plus WAL today. Grow the disk first if the copy would pass
+   about 80% of it; disk autoscaling grows only once every 6 hours, and a full disk makes the whole
+   database read-only. Pick `--max-db-gb` below that 80%.
+7. **Worker password and GitHub secrets** (needs `gh auth login`):
+   `node scripts/worker-credentials.js --admin-env ~/.local/share/sleeper-rank/supabase.env --sync-env .env.sync --github <owner>/<repo>`
+   It sets a fresh password (sent as a SCRAM hash), checks the login, writes `worker.env` (mode 600)
+   beside `supabase.env`, and stores both connection strings as Actions secrets.
+8. **Copy:** `set -a; . ~/.local/share/sleeper-rank/worker.env; set +a; node scripts/export-to-cloud.js --source ~/.local/share/sleeper-rank/rebuilt-export --apply --max-db-gb <N>`
+   It copies parents first, checks every table's row count, and resumes where it stopped if
+   interrupted or if it reaches the ceiling (grow the disk, run it again).
+9. **Settings:** `cut -d= -f1 .env.sync` lists the laptop's setting names; any besides
+   `SYNC_DATABASE_URL` and those in `worker.yml`'s `env` should be added there.
+10. **Start:** Actions → worker → Run workflow (or `gh workflow run worker.yml --repo <owner>/<repo>`).
+    Within minutes the queued lookups dispatch, and First Ballot's data-health check clears.
+11. Keep `rebuilt`, the clone and `backups/` until the first ranking publishes from the cloud; then
+    remove the laptop's launch agent for `scripts/run-worker.py` so it never runs again.
 
 ## Day to day
 
-- Logs: `fly logs -a sleeper-rank-worker`
-- Shell: `fly ssh console -a sleeper-rank-worker`
-- Deploy a change: `fly deploy -a sleeper-rank-worker` (the volume and its database are kept)
-- Change a setting: `fly secrets set NAME=value -a sleeper-rank-worker` (restarts the worker)
-- Health: First Ballot's `/api/data-health` alerts when lookups wait over 3 hours or the last sync
-  is stale (`sleeper_rank_pipeline_health()` in Supabase).
-- Backups: `fly volumes snapshots list sleeper_data` (Fly snapshots volumes daily).
+- **Runs and logs:** the repository's Actions tab, workflow `worker`.
+- **Health:** First Ballot's `/api/data-health` alerts when lookups wait over 3 hours or the last
+  sync is stale (`sleeper_rank_pipeline_health()`).
+- **Change a setting:** edit `env` in `worker.yml` (takes effect next run).
+- **Stop it:** Actions → worker → Disable workflow, and cancel the running run.
+- **Size:** `select pg_size_pretty(pg_database_size(current_database()))` in Supabase.
 
-## Memory
+## Known limits
 
-The laptop ran with an 8 GB heap ceiling. The machine has 8 GB and the heap is capped at 6 GB
-(`WORKER_HEAP_MB` in `fly.toml`) to leave room for PGlite. Check real use after the first daily
-ranking (`fly machine status`); scale down with `fly scale memory` if it stays well under.
+- Each query now crosses the network to Supabase instead of a local disk, so crawling may run
+  slower than on the laptop. The daily caps (3,000 imports, 3,000 discovery, 1,000 refreshes) are
+  unchanged; watch whether they are reached.
+- The daily ranking reads the history from Supabase; that counts toward Supabase egress.
+- Runs are back to back but not continuous: a few minutes between runs, and a run in progress at
+  09:00 UTC publishes the ranking.

@@ -188,7 +188,7 @@ The hosted app reads Aiven Free PostgreSQL through a small client connection poo
 Schema initialization is performed separately using `database()` without the initialized flag.
 Database credentials stay server-side. The public API uses the same database, indexed queries, and shared rate-limit table.
 
-The worker runs on Fly.io: see [CLOUD.md](CLOUD.md). To run it locally instead:
+The worker runs on GitHub Actions with its data in Supabase: see [CLOUD.md](CLOUD.md). To run it locally instead:
 
 ```sh
 DATA_DIR=data/live node --env-file=.env.sync src/server.js
