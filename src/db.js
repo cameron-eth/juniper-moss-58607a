@@ -71,13 +71,18 @@ CREATE TABLE IF NOT EXISTS managers (
   `;
   for (const statement of schema.split(';').filter(s=>s.trim())) await db.query(statement);
   await db.query('ALTER TABLE weekly_scores ADD COLUMN IF NOT EXISTS max_points DOUBLE PRECISION');
+  // When each league's games or coverage last changed, written in the same transaction as the
+  // change; the in-memory network (src/network-cache.js) refreshes leagues by it. A table of its
+  // own, not a leagues column: leagues rows queue a cloud sync on every update (src/cloud-sync.js).
+  await db.query('CREATE TABLE IF NOT EXISTS league_changes(league_id TEXT PRIMARY KEY, changed_at TIMESTAMPTZ NOT NULL)');
+  await db.query('CREATE INDEX IF NOT EXISTS league_changes_at ON league_changes(changed_at)');
   await db.query(activitySchema);
   for(const sql of apiIndexes)await db.query(sql);
   await initializeNetwork(db);
   await db.query('CREATE INDEX IF NOT EXISTS jobs_seed_recent ON jobs(seed,created_at DESC)');
   await db.query('CREATE INDEX IF NOT EXISTS directory_prefix ON managers(lower(username) text_pattern_ops,id)');
   // The backend uses PostgreSQL directly. Supabase's public API gets no table policies.
-  if(process.env.DATABASE_URL)for(const table of ['league_ranking_rows','public_api_limits','managers','leagues','memberships','games','week_sync','weekly_scores','brackets','jobs','tasks','rating_runs','ranking_rows','app_state','league_users','task_totals','api_cache','api_usage','telemetry_meta','request_budget','app_migrations','lookup_requests'])
+  if(process.env.DATABASE_URL)for(const table of ['league_changes','league_ranking_rows','public_api_limits','managers','leagues','memberships','games','week_sync','weekly_scores','brackets','jobs','tasks','rating_runs','ranking_rows','app_state','league_users','task_totals','api_cache','api_usage','telemetry_meta','request_budget','app_migrations','lookup_requests'])
     await db.query('ALTER TABLE '+table+' ENABLE ROW LEVEL SECURITY');
   return db;
 }

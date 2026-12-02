@@ -84,6 +84,7 @@ test('explicit rank requests are processed ahead of older background tasks',asyn
 test('refresh replaces completed matchup scores and recalculates MaxPF atomically',async()=>{
  const db=await database();await db.query("UPDATE jobs SET status='paused' WHERE status='running'");
  refreshedPoints=120;
+ const before=(await rows("SELECT changed_at FROM league_changes WHERE league_id='101'"))[0]?.changed_at;
  const job=await startJob('one',{seasons:[2024],depth:0,maxUsers:1,maxLeagues:1,refresh:true,refreshWeeks:1});
  await workOne();await workOne();
  const scores=await rows("SELECT points,max_points FROM weekly_scores WHERE league_id='101' AND roster_id=1");
@@ -91,6 +92,9 @@ test('refresh replaces completed matchup scores and recalculates MaxPF atomicall
  assert.equal((await rows("SELECT points_a FROM games WHERE league_id='101'"))[0].points_a,120);
  assert.equal((await rows('SELECT status FROM jobs WHERE id=$1',[job]))[0].status,'complete');
  assert.equal(paths.filter(p=>p==='league/101/matchups/1').length,2);
+ // The in-memory network (src/network-cache.js) refreshes leagues stamped here.
+ const after=(await rows("SELECT changed_at FROM league_changes WHERE league_id='101'"))[0]?.changed_at;
+ assert.ok(after&&(!before||after>before),'a re-imported league is stamped in league_changes');
 });
 test('daily refresh enqueues each observed current-season league once',async()=>{
  const db=await database();

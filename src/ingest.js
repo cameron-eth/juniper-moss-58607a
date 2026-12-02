@@ -1,3 +1,4 @@
+import {markLeagueChanged} from './network-cache.js';
 import {storeWeeklyScores} from './all-play.js';
 import { randomUUID } from 'node:crypto';
 import { database,rows,putManager,putManagers } from './db.js';
@@ -62,6 +63,7 @@ export async function workOne({preferDiscovery=false,preferRefresh=false,lane=nu
             if(!accepted.rows.length) return;
             await tx.query(`INSERT INTO leagues(id,name,season,previous_id,cohort,eligible,exclusion,raw) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
               ON CONFLICT(id) DO UPDATE SET raw=excluded.raw,name=excluded.name`,[l.league_id,l.name,Number(l.season),l.previous_league_id||null,c.cohort,c.eligible,c.exclusion,JSON.stringify(l)]);
+            await markLeagueChanged(tx,l.league_id);
           });
         }
       }
@@ -83,6 +85,7 @@ export async function workOne({preferDiscovery=false,preferRefresh=false,lane=nu
             if(!accepted.rows.length)throw new Error('Career history exceeds the league limit');
             await tx.query(`INSERT INTO leagues(id,name,season,previous_id,cohort,eligible,exclusion,raw) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
               ON CONFLICT(id) DO NOTHING`,[previousId,previous.name,Number(previous.season),previous.previous_league_id||null,c.cohort,c.eligible,c.exclusion,JSON.stringify(previous)]);
+            await markLeagueChanged(tx,previousId);
           });
         }
       }
@@ -95,6 +98,7 @@ export async function workOne({preferDiscovery=false,preferRefresh=false,lane=nu
       }
       if(job.config.discoveryOnly) {
         await db.query("UPDATE leagues SET coverage=CASE WHEN coverage='pending' THEN 'participants discovered' ELSE coverage END,synced_at=now() WHERE id=$1",[t.entity]);
+        await markLeagueChanged(db,t.entity);
       } else {
       const rosters=await sleeper(`league/${t.entity}/rosters`,{refresh:job.config.refresh});
       if(!Array.isArray(rosters))throw new Error('Invalid rosters response');
@@ -126,12 +130,14 @@ export async function workOne({preferDiscovery=false,preferRefresh=false,lane=nu
             for(const g of games) await tx.query(`INSERT INTO games(id,league_id,season,week,a,b,points_a,points_b,phase,cohort)
               VALUES($1,$2,$3,$4,$5,$6,$7,$8,'regular',$9)`,[`${t.entity}:${week}:${g.id}`,t.entity,league.season,week,g.a,g.b,g.points_a,g.points_b,league.cohort]);
             await tx.query('INSERT INTO week_sync VALUES($1,$2) ON CONFLICT DO NOTHING',[t.entity,week]);
+            await markLeagueChanged(tx,t.entity);
           });
         }
         const bracket=await sleeper(`league/${t.entity}/winners_bracket`,{refresh:job.config.refresh});
         if(Array.isArray(bracket)) await db.query('INSERT INTO brackets VALUES($1,$2) ON CONFLICT(league_id) DO UPDATE SET raw=excluded.raw',[t.entity,JSON.stringify(bracket)]);
       }
       await db.query('UPDATE leagues SET coverage=$2,synced_at=now() WHERE id=$1',[t.entity,league.eligible?(owners.size===rosters.length?'regular-season observed':'partial ownership'):'excluded']);
+      await markLeagueChanged(db,t.entity);
       }
     }
     await db.query("UPDATE tasks SET status='done',lease_until=NULL,updated_at=now(),error=NULL WHERE id=$1 AND attempts=$2",[t.id,t.attempts]);

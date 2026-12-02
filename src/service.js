@@ -5,6 +5,7 @@ import {database,rows} from './db.js';
 import {careerRankings} from './career.js';
 import {rate} from './rating.js';
 import {maximumLineupPoints} from './maxpf.js';
+import {GAMES_SQL,LEAGUES_SQL,MARK_SQL,networkCache} from './network-cache.js';
 let computing=false;
 export const rankingComputationActive=()=>computing;
 export async function compute() {
@@ -35,9 +36,10 @@ export async function compute() {
       }
     }
     const data=await db.transaction(async tx=>({
-      games:(await tx.query('SELECT * FROM games ORDER BY season,week,id')).rows,
+      mark:(await tx.query(MARK_SQL)).rows[0].mark,
+      games:(await tx.query(GAMES_SQL)).rows,
       managers:(await tx.query('SELECT * FROM managers WHERE id IN (SELECT a FROM games UNION SELECT b FROM games UNION SELECT manager_id FROM memberships WHERE manager_id IS NOT NULL)')).rows,
-      leagues:(await tx.query(`SELECT id,name,season,previous_id,cohort,eligible,exclusion,coverage,synced_at,jsonb_build_object('settings',raw->'settings','status',raw->'status','total_rosters',raw->'total_rosters') raw FROM leagues`)).rows,
+      leagues:(await tx.query(LEAGUES_SQL)).rows,
       memberships:(await tx.query(`SELECT league_id,roster_id,manager_id,jsonb_build_object('settings',raw->'settings') raw FROM memberships`)).rows,
       weeklyScores:(await tx.query('SELECT * FROM weekly_scores')).rows,
       brackets:(await tx.query('SELECT * FROM brackets')).rows,
@@ -51,6 +53,8 @@ export async function compute() {
     await db.transaction(async tx=>{
       await publishRankings(tx,result);
     });
+    // The profile calculations that follow reuse this read of the network (src/network-cache.js).
+    networkCache.seed(data.games,data.leagues,data.mark);
     return result;
   } finally {computing=false;}
 }
@@ -63,16 +67,21 @@ export function computeManager(managerId){
  if(managerCalculations.has(managerId))return managerCalculations.get(managerId);
  const task=(async()=>{
   const db=await database();
-  const data=await db.transaction(async tx=>({
+  const data=await db.transaction(async tx=>{
+   // The profile's own leagues are always read fresh; the rest of the network comes from memory.
+   const own=(await tx.query('SELECT league_id FROM memberships WHERE manager_id=$1 UNION SELECT league_id FROM league_users WHERE manager_id=$1',[managerId])).rows.map(r=>r.league_id);
+   const network=await networkCache.read((sql,args)=>tx.query(sql,args),own);
+   return {
    managerId,
-   games:(await tx.query('SELECT * FROM games ORDER BY season,week,id')).rows,
+   games:network.games,
    managers:(await tx.query('SELECT * FROM managers WHERE id=$1',[managerId])).rows,
-   leagues:(await tx.query(`SELECT id,name,season,previous_id,cohort,eligible,exclusion,coverage,synced_at,jsonb_build_object('settings',raw->'settings','status',raw->'status','total_rosters',raw->'total_rosters') raw FROM leagues`)).rows,
+   leagues:network.leagues,
    memberships:(await tx.query(`SELECT league_id,roster_id,manager_id,jsonb_build_object('settings',raw->'settings') raw FROM memberships WHERE manager_id=$1`,[managerId])).rows,
    weeklyScores:(await tx.query('SELECT * FROM weekly_scores WHERE league_id IN (SELECT league_id FROM memberships WHERE manager_id=$1)',[managerId])).rows,
    brackets:(await tx.query('SELECT * FROM brackets WHERE league_id IN (SELECT league_id FROM memberships WHERE manager_id=$1)',[managerId])).rows,
    known:(await tx.query('SELECT * FROM league_users WHERE manager_id=$1',[managerId])).rows
-  }));
+  };
+  });
   return await new Promise((resolve,reject)=>{
    const worker=new Worker(new URL('./ranking-worker.js',import.meta.url),{workerData:data});
    worker.once('message',resolve);worker.once('error',reject);
