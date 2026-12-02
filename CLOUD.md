@@ -68,8 +68,8 @@ password or connection string.
 ## Known limits
 
 - Each query now crosses the network to Supabase instead of a local disk, so crawling may run
-  slower than on the laptop. The daily caps (3,000 imports, 3,000 discovery, 1,000 refreshes) are
-  unchanged; watch whether they are reached.
+  slower than on the laptop. Daily caps: 10,000 imports (`DAILY_IMPORT_LIMIT` in `worker.yml`; the worker manages about
+  8,000 a day), 3,000 discovery, 1,000 refreshes.
 - The daily ranking reads the history from Supabase; that counts toward Supabase egress.
 - Runs are back to back but not continuous: a few minutes between runs, and a run in progress at
   09:00 UTC publishes the ranking.
