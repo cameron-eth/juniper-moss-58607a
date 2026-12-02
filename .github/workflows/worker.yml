@@ -37,6 +37,11 @@ jobs:
       HOST: 127.0.0.1
       PORT: '3000'
       WORKER_HEAP_MB: '8192'
+      # Leagues imported per UTC day (default 3,000). The worker writes about 8,000 a day at most
+      # (one league is a few hundred writes to Supabase), so 10,000 lets imports run at that pace
+      # and clear the ~40k discovered backlog in about 5 days. Sleeper calls stay near 200 a
+      # minute of the 950 budget; each league adds about 60 KB to the database (owner, Dec 2 2026).
+      DAILY_IMPORT_LIMIT: '10000'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

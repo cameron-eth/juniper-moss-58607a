@@ -3,6 +3,7 @@ import {workOne} from './ingest.js';
 import {compute} from './service.js';
 import {rankingMeta} from './ranking-store.js';
 import {dailyLimits,publishDue,publishHourUtc,remaining,record,utcDay} from './schedule.js';
+import {pruneApiCache,storageGuard} from './storage.js';
 const backgroundId='background-enrichment-v1';
 export const knownDiscoveryId='background-discovery-v1';
 // Discovery limited to leagues already known (coverage 'pending'): fetch each league's participants,
@@ -61,11 +62,14 @@ export function startPipeline(){
  let dirty=false,computing=false,discoveryTurn=0,intake=null,quietSince=null;
  const started=new Set(),limited=new Set(),limits=dailyLimits();
  const saveIntake=async()=>{const db=await database();await db.query("INSERT INTO app_state(key,value) VALUES('intake',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[JSON.stringify(intake)]);};
+ const storage=storageGuard({query:async(sql,args)=>(await database()).query(sql,args)});
  const intakeReady=rows("SELECT value FROM app_state WHERE key='intake'").then(r=>{intake=r[0]?.value||null;}).catch(e=>console.error('Intake state:',e.message));
  const run=async lane=>{
   let worked=false,wait=2000;if(!started.has(lane)){console.log('Starting '+lane+' queue');started.add(lane);}
   try{
    await intakeReady;
+   // Near the sync's storage budget, growth stops; lookups, refreshes and the sync carry on.
+   if((lane==='enrichment'||lane==='discovery')&&await storage.paused()){wait=60000;return;}
    if(remaining(intake,lane,new Date(),limits)<=0){
     // Daily limit reached: idle until the next UTC day.
     if(!limited.has(lane+utcDay(new Date()))){limited.add(lane+utcDay(new Date()));console.log(`Daily ${lane} limit reached (${limits[lane]} leagues); resumes 00:00 UTC`);}
@@ -85,6 +89,14 @@ export function startPipeline(){
  console.log(!lanes.includes('discovery')?'Discovery paused (SLEEPER_DISCOVERY_PAUSED=1)':discoveryExpands()?'Discovery expands to newly found users (DISCOVERY_SCOPE=expand)':'Discovery limited to known leagues');
  console.log(`Daily schedule: rankings publish at ${publishHourUtc()}:00 UTC; limits ${JSON.stringify(limits)}`);
  for(const lane of lanes)run(lane);
+ // Long-expired Sleeper responses are deleted hourly, up to 20 batches of 5,000 a second apart,
+ // so the cache cannot grow the shared database without bound (src/storage.js).
+ const prune=async()=>{
+  try{const db=await database();let total=0;for(let batch=0;batch<20;batch++){const n=await pruneApiCache(db,5000);total+=n;if(n<5000)break;await new Promise(r=>setTimeout(r,1000));}if(total)console.log(`Pruned ${total} expired Sleeper responses`);}
+  catch(e){console.error('Cache prune:',e.message);}
+  setTimeout(prune,60*60*1000);
+ };
+ prune();
  let lastRefreshFeed=0;
  const feed=async()=>{try{await feedEnrichment();}catch(e){console.error('Enrichment feeder:',e.message);}if(lanes.includes('discovery')&&!discoveryExpands()){try{await feedDiscovery();}catch(e){console.error('Discovery feeder:',e.message);}}if(Date.now()-lastRefreshFeed>900000){try{await feedRefresh();lastRefreshFeed=Date.now();}catch(e){console.error('Refresh feeder:',e.message);}}setTimeout(feed,15000);};feed();
  // One full publish per day, once the scheduled hour has passed and league work finished since the
