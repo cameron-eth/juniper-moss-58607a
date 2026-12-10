@@ -36,7 +36,12 @@ jobs:
       SLEEPER_DISCOVERY_RPM: '200'
       HOST: 127.0.0.1
       PORT: '3000'
-      WORKER_HEAP_MB: '8192'
+      # Memory, on a 16 GB runner. The web process no longer holds the history: the ranking thread
+      # reads it, under its own heap limit (src/ranking-thread.js). At 3.4M games it keeps about 4 GB
+      # and the process peaks near 6.5 GB. Reaching the limit fails one ranking run (logged, retried
+      # in 5 minutes), not the process. Do not also set WORKER_HEAP_MB: --max-old-space-size applies
+      # to every thread and would cap the ranking thread too.
+      RANKING_HEAP_MB: '11264'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

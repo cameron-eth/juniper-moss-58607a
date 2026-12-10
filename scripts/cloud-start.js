@@ -73,8 +73,11 @@ async function main() {
     console.log(`::warning::Sleeper Rank worker not started: ${problem}.`);
     return;
   }
-  const heap = process.env.WORKER_HEAP_MB || '8192';
-  run('worker', [`--max-old-space-size=${heap}`, 'src/server.js']);
+  // No --max-old-space-size by default: V8 applies that flag to every thread of the process, so it
+  // would also cap the ranking thread below its own limit (RANKING_HEAP_MB, src/ranking-thread.js).
+  // WORKER_HEAP_MB, when set, is that process-wide cap.
+  const heap = process.env.WORKER_HEAP_MB;
+  run('worker', [...(heap ? [`--max-old-space-size=${heap}`] : []), 'src/server.js']);
   run('dispatcher', ['scripts/dispatch-rank-requests.js']);
 }
 

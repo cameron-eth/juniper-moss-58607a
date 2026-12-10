@@ -65,6 +65,17 @@ password or connection string.
 - **Start it:** Actions → worker → Run workflow (after enabling it).
 - **Size:** `select pg_size_pretty(pg_database_size(current_database()))` in Supabase.
 
+## The daily ranking's memory
+
+The ranking runs in its own thread (`src/ranking-worker.js`) with its own heap limit
+(`RANKING_HEAP_MB`). It reads the history itself, a page at a time and only the columns it uses, and
+publishes from there, so the web process never holds the history. Each run logs its memory:
+`Ranking read / rated / career / published: … ranking heap N MB, process RSS N MB (peak N MB)`, then
+`Ranking published: run … peak process memory N MB`. If the thread reaches its limit, that run fails
+with `Ranking computation: Ranking thread reached its heap limit` and is retried five minutes later;
+the worker process keeps running (crawler, sync, lookups). `WORKER_HEAP_MB` is no longer set: it
+becomes `--max-old-space-size`, which V8 applies to every thread, the ranking thread included.
+
 ## Known limits
 
 - Each query now crosses the network to Supabase instead of a local disk, so crawling may run
