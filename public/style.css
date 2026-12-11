@@ -178,13 +178,3 @@ footer{color:var(--muted);font-size:12px}footer a{font-size:12px}footer a:hover{
 @media(max-width:430px){.home-page .home-hero h1{font-size:min(56px,14.2vw);letter-spacing:-.05em}}
 @media(max-width:400px){.home-page .home-actions{flex-wrap:nowrap;gap:10px}.home-page .home-actions a{padding:12px 14px;font-size:14px;gap:10px;white-space:nowrap}}
 .fb-credit-mark{width:24px;height:24px;border-radius:6px}.fb-credit-mark svg{width:14px;height:14px}
-
-/* Social links: icon buttons in every footer, labelled under the landing page's hero buttons. */
-.socials{display:inline-flex;align-items:center;gap:8px}
-.socials a{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:32px;height:32px;border:1px solid var(--line);border-radius:8px;color:var(--ink-2);text-decoration:none;transition:color .15s,border-color .15s}
-.socials a:hover,.socials a:focus-visible{color:var(--ink);border-color:var(--ink-2)}
-.socials svg{width:15px;height:15px;flex-shrink:0}
-.hero-socials{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}
-.hero-socials small{font:10px monospace;letter-spacing:1px;color:var(--muted);margin-right:4px}
-.hero-socials a{padding:0 12px;height:36px;font-size:13px}
-.socials[hidden]{display:none}
