@@ -192,11 +192,15 @@ export async function syncCloud(){
  if(!process.env.SYNC_DATABASE_URL||process.env.CLOUD_SYNC_PAUSED==='1'||process.env.VERCEL||busy||rankingComputationActive())return;
  busy=true;
  try{
-  await initialize();const started=Date.now(),db=await database();profileBudget=1;
+  await initialize();const db=await database();profileBudget=1;
   await processRequests();
   const size=Number((await remote.query('SELECT pg_database_size(current_database()) bytes')).rows[0].bytes);
   if(compact()&&size>Number(process.env.CLOUD_SYNC_MAX_MB||700)*1024*1024)throw Error('Cloud sync paused: serving database exceeded its configured storage budget');
   await processRequests();
+  // The time budgets below start here, after the lookups: a profile publish takes minutes, and
+  // counted against them it left no time to load a new ranking run or replay the outbox for as
+  // long as lookups were queued.
+  const started=Date.now();
   await syncLatestRankings(started+40000);
   // Initial copy is bounded and resumable. Changes during it are preserved by the outbox.
   for(const [table,keys] of Object.entries(tables)){
