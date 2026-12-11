@@ -172,3 +172,23 @@ test('game order matches the database byte order, not a locale one', () => {
   assert.match(GAMES_SQL, /COLLATE "C"/);
   assert.match(LEAGUE_GAMES_SQL, /COLLATE "C"/);
 });
+
+test('reload reads everything again through paged reads, preparing each row', async () => {
+  const db = fakeDb();
+  const paged = [];
+  const query = (sql, args) => db.query(sql, args);
+  query.each = async (sql, onRow) => { paged.push(sql); for (const row of (await db.query(sql)).rows) onRow(row); };
+  const cache = createNetworkCache({enabled: () => true, game: (g) => { g.seen = true; }, league: (l) => { l.seen = true; }});
+  const first = await cache.reload(query);
+  assert.deepEqual(paged, [GAMES_SQL, LEAGUES_SQL]);
+  assert.ok(first.games.every((g) => g.seen) && first.leagues.every((l) => l.seen));
+  db.games.push({id: 'L2:3:1', league_id: 'L2', season: 2025, week: 3});
+  db.calls = [];
+  const second = await cache.reload(query); // no league_changes stamp: only a full read sees the new game
+  assert.ok(db.calls.includes(GAMES_SQL) && !db.calls.includes(CHANGES_SQL));
+  assert.ok(ids(second.games).includes('L2:3:1'));
+  assert.equal((await cache.read(query)).games, second.games, 'later reads start from the reloaded network');
+  db.time = 2000;
+  await db.reimport('L1', db.games.filter((g) => g.league_id === 'L1'));
+  assert.ok((await cache.read(query)).games.every((g) => g.seen), 'rows merged later are prepared too');
+});

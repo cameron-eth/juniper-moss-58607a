@@ -22,6 +22,10 @@ export function leagueRanks(leagues){
 }
 export async function publishRankings(tx,result){
  const runId=result.generatedAt;
+ // A run replaces the one before it. Emptying the tables first (TRUNCATE is transactional: a failed
+ // publish keeps the old run) means they hold one run, not two; inserting beside the old run and
+ // then deleting it left each table twice its size for good (1.4 GB for 0.7 GB of rows).
+ await tx.query('TRUNCATE ranking_rows, league_ranking_rows');
  for(let i=0;i<(result.career||[]).length;i+=500){
   const batch=result.career.slice(i,i+500).map(m=>({manager_id:m.id,cohort:m.cohort,ranked:m.rank!=null,rank:m.rank,score:m.score,games:m.games,provisional:m.provisional,payload:m}));
   await tx.query(`INSERT INTO ranking_rows(run_id,manager_id,cohort,ranked,rank,score,games,provisional,payload)
@@ -35,7 +39,6 @@ export async function publishRankings(tx,result){
    SELECT $1,x->>'id',x FROM jsonb_array_elements($2::jsonb) x
    ON CONFLICT(run_id,league_id) DO UPDATE SET payload=excluded.payload`,[runId,JSON.stringify(leagueRows.slice(i,i+500))]);
  }
- for(const table of ['ranking_rows','league_ranking_rows'])await tx.query(`DELETE FROM ${table} WHERE run_id<>$1`,[runId]);
  const counts=Object.fromEntries(['redraft','dynasty'].map(c=>[c,(result.career||[]).filter(m=>m.cohort===c).length]));
  await tx.query(`INSERT INTO app_state(key,value) VALUES('rankings',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,[JSON.stringify({runId,generatedAt:result.generatedAt,counts,algorithmVersion:result.algorithmVersion||result.career?.[0]?.scoreVersion||'unknown'})]);
 }

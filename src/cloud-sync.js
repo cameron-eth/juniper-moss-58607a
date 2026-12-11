@@ -136,7 +136,7 @@ async function syncLatestRankings(deadline){
   await db.query(`INSERT INTO sync_progress(table_name,source_version) VALUES($1,$2) ON CONFLICT(table_name) DO UPDATE SET row_cursor=CASE WHEN sync_progress.source_version IS DISTINCT FROM $2 THEN NULL ELSE sync_progress.row_cursor END,complete=CASE WHEN sync_progress.source_version IS DISTINCT FROM $2 THEN false ELSE sync_progress.complete END,source_version=$2`,[name,version]);
   // A new run sits beside the published one until the pointer moves. Skip the publish (yesterday's
   // rankings stay live) rather than let it push the database past its storage budget mid-load.
-  if(partitioned.has(table)&&!(await withRemoteClient(client=>runPartitionExists(client,table,meta.runId)))&&!(await publishFits()))return;
+  if(partitioned.has(table)&&!(await withRemoteClient(client=>runPartitionExists(client,table,meta.runId)))&&!(await publishFits(table)))return;
   // A newly created partition is empty, so any earlier progress for this run no longer applies.
   if(partitioned.has(table)&&await withRemoteClient(client=>ensureRunPartition(client,table,meta.runId)))
    await db.query('UPDATE sync_progress SET row_cursor=NULL,complete=false WHERE table_name=$1',[name]);
@@ -157,13 +157,30 @@ async function syncLatestRankings(deadline){
   catch(error){console.error(`Old ${table} run kept until next sync:`,error.message);}
  }
 }
-async function publishFits(){
+// Room is needed for the run about to be loaded, which is as large as the local copy of it (one run,
+// same rows). A run can be much larger than the published one, so that one's size is no guide.
+async function publishFits(table){
  const limit=Number(process.env.CLOUD_SYNC_MAX_MB||700)*1024*1024;
- const {rows:[size]}=await remote.query(`SELECT pg_database_size(current_database())::bigint AS db,
-  coalesce((SELECT sum(pg_total_relation_size(i.inhrelid)) FROM pg_inherits i WHERE i.inhparent IN (to_regclass('ranking_rows'),to_regclass('league_ranking_rows'))),0)::bigint AS runs`);
- if(Number(size.db)+Number(size.runs)<=limit)return true;
- console.error(`Ranking publish skipped: ${Math.round(Number(size.db)/1048576)} MB database + ${Math.round(Number(size.runs)/1048576)} MB new run exceeds CLOUD_SYNC_MAX_MB`);
+ const pending=table==='ranking_rows'?['ranking_rows','league_ranking_rows']:[table];
+ const run=Number((await rows('SELECT coalesce(sum(pg_total_relation_size(to_regclass(t))),0)::bigint AS bytes FROM unnest($1::text[]) t',[pending]))[0].bytes);
+ const db=Number((await remote.query('SELECT pg_database_size(current_database())::bigint AS db')).rows[0].db);
+ if(db+run<=limit)return true;
+ console.error(`Ranking publish skipped: ${Math.round(db/1048576)} MB database + ${Math.round(run/1048576)} MB new run exceeds CLOUD_SYNC_MAX_MB`);
  return false;
+}
+// Over budget, an unpublished run is the one thing that can go: superseded runs, and a run still
+// being loaded (it is loaded again once it fits). Without this a load that crossed the budget
+// paused the whole sync, including the step that would have removed it.
+async function dropUnpublishedRuns(){
+ const published=(await remote.query("SELECT value FROM app_state WHERE key='rankings'")).rows[0]?.value;
+ if(!published?.runId)return [];
+ const dropped=[];
+ for(const table of partitionedSnapshots){
+  if(!(await isPartitioned(remote,table)))continue;
+  dropped.push(...await withRemoteClient(client=>dropRunPartitions(client,table,[published.runId])));
+ }
+ if(dropped.length)console.error('Over storage budget: dropped unpublished ranking runs',dropped.join(', '));
+ return dropped;
 }
 async function withRemoteClient(fn){
  const client=await remote.connect();
@@ -192,11 +209,21 @@ export async function syncCloud(){
  if(!process.env.SYNC_DATABASE_URL||process.env.CLOUD_SYNC_PAUSED==='1'||process.env.VERCEL||busy||rankingComputationActive())return;
  busy=true;
  try{
-  await initialize();const started=Date.now(),db=await database();profileBudget=1;
+  await initialize();const db=await database();profileBudget=1;
   await processRequests();
-  const size=Number((await remote.query('SELECT pg_database_size(current_database()) bytes')).rows[0].bytes);
-  if(compact()&&size>Number(process.env.CLOUD_SYNC_MAX_MB||700)*1024*1024)throw Error('Cloud sync paused: serving database exceeded its configured storage budget');
+  const databaseSize=async()=>Number((await remote.query('SELECT pg_database_size(current_database()) bytes')).rows[0].bytes);
+  const budget=Number(process.env.CLOUD_SYNC_MAX_MB||700)*1024*1024;
+  let size=await databaseSize();
+  if(compact()&&size>budget){
+   try{if((await dropUnpublishedRuns()).length)size=await databaseSize();}
+   catch(error){console.error('Unpublished ranking runs kept:',error.message);}
+  }
+  if(compact()&&size>budget)throw Error('Cloud sync paused: serving database exceeded its configured storage budget');
   await processRequests();
+  // The time budgets below start here, after the lookups: a profile publish takes minutes, and
+  // counted against them it left no time to load a new ranking run or replay the outbox for as
+  // long as lookups were queued.
+  const started=Date.now();
   await syncLatestRankings(started+40000);
   // Initial copy is bounded and resumable. Changes during it are preserved by the outbox.
   for(const [table,keys] of Object.entries(tables)){

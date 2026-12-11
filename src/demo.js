@@ -22,4 +22,4 @@ for(const season of [2023,2024,2025])for(let index=0;index<6;index++){
     }
   }
 }
-const s=await compute();console.log(`Created synthetic demo: ${names.length} managers, ${s.leagues.length} league seasons, ${s.predictions.length} games.`);await db.close();
+const s=await compute();console.log(`Created synthetic demo: ${names.length} managers, ${s.leagues} league seasons, ${s.predictions} games.`);await db.close();
