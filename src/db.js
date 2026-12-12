@@ -18,7 +18,8 @@ async function initializeDatabase() {
     db = { query: (sql, args=[]) => pool.query(sql,args), transaction: async fn => {
       const c=await pool.connect(); try { await c.query('BEGIN'); const result=await fn(c); await c.query('COMMIT'); return result; }
       catch(e) { await c.query('ROLLBACK'); throw e; } finally { c.release(); }
-    }, close:()=>pool.end() };
+    }, withClient: async fn => { const c=await pool.connect(); try { return await fn(c); } finally { c.release(); } },
+    close:()=>pool.end() };
   } else {
     await mkdir('data',{recursive:true});
     const dataDir=process.env.DATA_DIR || 'data/postgres';
@@ -85,7 +86,10 @@ CREATE TABLE IF NOT EXISTS managers (
   await db.query('CREATE INDEX IF NOT EXISTS directory_prefix ON managers(lower(username) text_pattern_ops,id)');
   // The backend uses PostgreSQL directly. Supabase's public API gets no table policies.
   if(process.env.DATABASE_URL)for(const table of ['ceiling_backfill_skips','league_changes','league_ranking_rows','public_api_limits','managers','leagues','memberships','games','week_sync','weekly_scores','brackets','jobs','tasks','rating_runs','ranking_rows','app_state','league_users','task_totals','api_cache','api_usage','telemetry_meta','request_budget','app_migrations','lookup_requests'])
-    await db.query('ALTER TABLE '+table+' ENABLE ROW LEVEL SECURITY');
+    // Only where it is off: ALTER TABLE takes an exclusive lock, which would queue behind (and hold up)
+    // the site's reads of the ranking tables when it reads them live (src/ranking-store.js).
+    if(!(await db.query('SELECT relrowsecurity FROM pg_class WHERE oid=to_regclass($1)',[table])).rows[0]?.relrowsecurity)
+      await db.query('ALTER TABLE '+table+' ENABLE ROW LEVEL SECURITY');
   return db;
 }
 export const rows = async (sql,args=[]) => (await (await database()).query(sql,args)).rows;

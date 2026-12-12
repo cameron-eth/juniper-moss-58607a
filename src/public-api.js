@@ -2,7 +2,7 @@ import express from 'express';
 import {createHash} from 'node:crypto';
 import {isIP} from 'node:net';
 import {database,rows} from './db.js';
-import {rankingPage,managerRankings,rankingMeta} from './ranking-store.js';
+import {rankingPage,managerRankings,rankingMeta,rankingTable} from './ranking-store.js';
 import {networkPage} from './network.js';
 export const RATE_LIMIT=60;
 export async function consumeQuota(db,client,limit=RATE_LIMIT){
@@ -59,7 +59,7 @@ publicApi.get('/rankings/by-username/:username',async(req,res)=>{
  if(!matches.length)return res.status(404).json({error:'Username not found in the discovered directory'});
  if(matches.length>1)return res.status(409).json({error:'Multiple imported profiles match this username; use manager ID'});
  const manager=matches[0],meta=await rankingMeta();
- const ratings=(await rows('SELECT payload FROM ranking_rows WHERE run_id=$1 AND manager_id=$2',[meta.runId,manager.id])).map(r=>r.payload);
+ const ratings=(await rows(`SELECT payload FROM ${rankingTable(meta,'ranking_rows')} WHERE run_id=$1 AND manager_id=$2`,[meta.runId,manager.id])).map(r=>r.payload);
  const ranks=Object.fromEntries(['redraft','dynasty'].map(cohort=>{
   const r=ratings.find(r=>r.cohort===cohort);
   return [cohort,r?{status:r.rank==null?'unranked':'ranked',rank:r.rank??null,score:r.score,scoreVersion:r.scoreVersion,achievementIndex:r.achievementIndex,confidence:r.confidence,evidence:r.evidence,games:r.games,wins:r.wins,losses:r.losses,ties:r.ties,provisional:r.provisional}:{status:'not_available',rank:null,score:null,games:null}];
@@ -73,7 +73,7 @@ publicApi.get('/leagues/:id/rank',async(req,res)=>{
  const league=(await rows('SELECT id,name,season,cohort,coverage,eligible,exclusion FROM leagues WHERE id=$1',[req.params.id]))[0];
  if(!league)return res.status(404).json({error:'League not found in the discovered directory'});
  const meta=await rankingMeta();
- const rating=(await rows('SELECT payload FROM league_ranking_rows WHERE run_id=$1 AND league_id=$2',[meta.runId,league.id]))[0]?.payload;
+ const rating=(await rows(`SELECT payload FROM ${rankingTable(meta,'league_ranking_rows')} WHERE run_id=$1 AND league_id=$2`,[meta.runId,league.id]))[0]?.payload;
  const ranking=rating?{status:rating.status,rank:rating.rank,population:rating.population,eligiblePopulation:rating.eligiblePopulation,minimumPopulation:rating.minimumPopulation,observedPosition:rating.observedPosition,teamCoverage:rating.teamCoverage,observedWeeks:rating.observedWeeks,scoreVersion:rating.scoreVersion,cohort:rating.cohort,season:rating.season,score:rating.score,scoreType:rating.scoreType,provisional:rating.provisional,averageOpponentRating:rating.averageRating,rankBasis:rating.rankBasis}:{status:'not_available',rank:null,score:null};
  res.json({league,ranking,generatedAt:meta.generatedAt,coverage:'Imported league results; rankings may change as coverage grows'});
 });

@@ -12,12 +12,18 @@ CREATE OR REPLACE FUNCTION record_ranking_activity() RETURNS trigger LANGUAGE pl
  END IF;
  RETURN NEW;
 END $$;
-DROP TRIGGER IF EXISTS ranking_activity_published ON ranking_rows;
-CREATE TRIGGER ranking_activity_published AFTER INSERT OR UPDATE OF ranked ON ranking_rows FOR EACH ROW EXECUTE FUNCTION record_ranking_activity();
+-- Created only when missing: trigger DDL locks ranking_rows exclusively, which would queue behind
+-- (and hold up) the site's reads when it reads the worker's tables live.
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='ranking_activity_published' AND tgrelid='ranking_rows'::regclass) THEN
+  CREATE TRIGGER ranking_activity_published AFTER INSERT OR UPDATE OF ranked ON ranking_rows FOR EACH ROW EXECUTE FUNCTION record_ranking_activity();
+ END IF;
+END $$;
 `;
-export async function readRankingActivity(query) {
- const result=await query(`SELECT manager_id,cohort,username,published_at FROM ranking_activity
+// table: where the published run's activity is recorded (rankingTable in src/ranking-store.js).
+export async function readRankingActivity(query,table='ranking_activity') {
+ const result=await query(`SELECT manager_id,cohort,username,published_at FROM ${table}
  WHERE published_at>now()-interval '1 hour' ORDER BY published_at DESC LIMIT 30`);
- const rate=await query(`SELECT count(DISTINCT manager_id)::int total FROM ranking_activity WHERE published_at>now()-interval '1 hour'`);
+ const rate=await query(`SELECT count(DISTINCT manager_id)::int total FROM ${table} WHERE published_at>now()-interval '1 hour'`);
  return {managers:result.rows,perMinute:rate.rows[0].total/60,windowMinutes:60,asOf:new Date().toISOString()};
 }

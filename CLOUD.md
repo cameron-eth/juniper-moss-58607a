@@ -76,6 +76,32 @@ with `Ranking computation: Ranking thread reached its heap limit` and is retried
 the worker process keeps running (crawler, sync, lookups). `WORKER_HEAP_MB` is no longer set: it
 becomes `--max-old-space-size`, which V8 applies to every thread, the ranking thread included.
 
+## Live rankings
+
+With `CLOUD_RANKINGS_LIVE=1` (`worker.yml`) the site reads the ranking where the worker publishes
+it, in `sleeper_worker`, instead of a copy the sync loads into `sleeper_rank`. A run is on the site
+as soon as the ranking thread commits it, and the database no longer holds every run twice.
+
+- **Pointer.** The sync writes `sleeper_rank.app_state` key `rankings_live` (`{"schema":"sleeper_worker"}`).
+  The site (`rankingMeta` in `src/ranking-store.js`) then reads the run from `sleeper_worker.app_state`
+  and its rows from `sleeper_worker.ranking_rows`, `league_ranking_rows` and `ranking_activity`. If
+  it can't (no access, schema missing), it serves the copy in `sleeper_rank` as before.
+- **Access.** On start the worker grants the site's role (`CLOUD_RANKINGS_READER`, default
+  `sleeper_rank`) `USAGE` on its schema and `SELECT` on those four tables, with row policies
+  `live_rankings_read`: all rows of the two ranking tables, and only the `rankings` row of
+  `app_state`. Nothing else in `sleeper_worker` is readable by the site.
+- **Publishing without blocking reads.** The worker's two ranking tables are partitioned by run
+  (converted once on the first start in live mode, keeping the current run). A run is built as its
+  own table, attached, loaded, and the pointer moved in one transaction; the replaced run is removed
+  by the sync with `DETACH PARTITION ... CONCURRENTLY`, which waits for reads still using it instead
+  of locking new ones out. The worker's startup schema check changes the ranking tables only where
+  something is missing, for the same reason.
+- **Lookups.** A finished lookup's profile is placed in the worker's published run, so it shows up on
+  the site at once.
+- **Going back.** Set `CLOUD_RANKINGS_LIVE: '0'` and restart the worker: the sync deletes
+  `rankings_live`, the site serves the last copied run, and the sync resumes loading copies. The
+  copied run in `sleeper_rank` is left in place while live mode is on, so this works at any time.
+
 ## Known limits
 
 - Each query now crosses the network to Supabase instead of a local disk, so crawling may run
