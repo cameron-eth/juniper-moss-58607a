@@ -263,6 +263,9 @@ export async function syncCloud(){
  try{
   await initialize();const db=await database();profileBudget=1;
   await processRequests();
+  // Live rankings first: pointing the site at the worker's run is one small write, and it must not
+  // wait behind the storage budget below (the run is already in the database either way).
+  if(live())await pointAtLiveRankings();
   const databaseSize=async()=>Number((await remote.query('SELECT pg_database_size(current_database()) bytes')).rows[0].bytes);
   const budget=Number(process.env.CLOUD_SYNC_MAX_MB||700)*1024*1024;
   let size=await databaseSize();
