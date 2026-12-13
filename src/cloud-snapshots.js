@@ -14,7 +14,7 @@ export const partitionName=(table,runId)=>checkTable(table)+'_'+createHash('sha2
 export async function isPartitioned(client,table){
  return (await client.query('SELECT relkind FROM pg_class WHERE oid=to_regclass($1)',[checkTable(table)])).rows[0]?.relkind==='p';
 }
-async function partitions(client,table){
+export async function runPartitions(client,table){
  return (await client.query('SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid=i.inhrelid WHERE i.inhparent=to_regclass($1)',[checkTable(table)])).rows.map(r=>r.relname);
 }
 // DDL on the parent waits for readers; never queue behind (and in front of) them for long.
@@ -26,18 +26,18 @@ async function ddl(client,statements){
   await client.query('COMMIT');
  }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}
 }
-export async function runPartitionExists(client,table,runId){return (await partitions(client,table)).includes(partitionName(table,runId));}
+export async function runPartitionExists(client,table,runId){return (await runPartitions(client,table)).includes(partitionName(table,runId));}
 // Returns true when the partition was created now (any earlier progress for this run is void).
 export async function ensureRunPartition(client,table,runId){
  const name=partitionName(table,runId);
- if((await partitions(client,table)).includes(name))return false;
+ if((await runPartitions(client,table)).includes(name))return false;
  await ddl(client,[`CREATE TABLE ${name} PARTITION OF ${table} FOR VALUES IN (${runLiteral(runId)})`,`ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY`]);
  return true;
 }
 // Drops every run partition except the ones named in keep. Returns the dropped names.
 export async function dropRunPartitions(client,table,keep){
  const wanted=new Set(keep.filter(Boolean).map(runId=>partitionName(table,runId)));
- const stale=(await partitions(client,table)).filter(name=>!wanted.has(name));
+ const stale=(await runPartitions(client,table)).filter(name=>!wanted.has(name));
  for(const name of stale)await ddl(client,[`DROP TABLE ${name}`]);
  return stale;
 }

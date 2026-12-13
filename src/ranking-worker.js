@@ -67,7 +67,7 @@ async function serve(){
   stage('read');
   let result=calculate(data,{stage,lean:true});
   data=null;
-  await transaction(query=>publishRankings({query},result));
+  await publishRankings({transaction:fn=>transaction(query=>fn({query}))},result);
   const summary={generatedAt:result.generatedAt,algorithmVersion:result.algorithmVersion,rows,
    managers:result.managers.length,leagues:result.leagues.length,predictions:result.predictionCount,career:result.career.length};
   result=null;

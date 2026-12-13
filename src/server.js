@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {apiRateLimit,publicApi,publicCors} from './public-api.js';
 import {startCloudSync} from './cloud-sync.js';
 import {randomUUID} from 'node:crypto';
-import {rankingPage,rankingMeta,managerRankings,migrateRankingSnapshot} from './ranking-store.js';
+import {rankingPage,rankingMeta,rankingTable,managerRankings,migrateRankingSnapshot} from './ranking-store.js';
 import express from 'express';
 import {capacityReport} from './capacity.js';
 import {requestLookup} from './lookup.js';
@@ -47,7 +47,7 @@ app.get('/api/annual',async(req,res)=>{
 let activityCache,activityCachedAt=0;
 app.get('/api/ranking-activity',async(req,res)=>{
  if(!activityCache||Date.now()-activityCachedAt>30000){
-  const db=await database();activityCache=await readRankingActivity((sql)=>db.query(sql));activityCachedAt=Date.now();
+  const db=await database(),meta=await rankingMeta();activityCache=await readRankingActivity((sql)=>db.query(sql),rankingTable(meta,'ranking_activity'));activityCachedAt=Date.now();
  }
  res.json(activityCache);
 });
@@ -58,8 +58,8 @@ app.get('/api/chart-population',async(req,res)=>{
  const meta=await rankingMeta();
  if(!meta.runId)return res.json({managers:[],total:0,nextCursor:null});
  const eligible="run_id=$1 AND cohort=$2 AND jsonb_typeof(payload->'allPlayWinPct')='number' AND jsonb_typeof(payload->'winPct')='number' AND coalesce((payload->>'allPlayComparisons')::numeric,0)>0"+(confidence==='established'?' AND NOT provisional':'');
- const result=await rows(`SELECT manager_id id,payload->>'username' username,rank,score,games,(payload->>'allPlayWinPct')::float AS "allPlayWinPct",(payload->>'winPct')::float AS "winPct" FROM ranking_rows WHERE ${eligible} AND manager_id>$3 ORDER BY manager_id LIMIT $4`,[meta.runId,cohort,after,limit+1]);
- const total=Number((await rows(`SELECT count(*) n FROM ranking_rows WHERE ${eligible}`,[meta.runId,cohort]))[0].n);
+ const result=await rows(`SELECT manager_id id,payload->>'username' username,rank,score,games,(payload->>'allPlayWinPct')::float AS "allPlayWinPct",(payload->>'winPct')::float AS "winPct" FROM ${rankingTable(meta,'ranking_rows')} WHERE ${eligible} AND manager_id>$3 ORDER BY manager_id LIMIT $4`,[meta.runId,cohort,after,limit+1]);
+ const total=Number((await rows(`SELECT count(*) n FROM ${rankingTable(meta,'ranking_rows')} WHERE ${eligible}`,[meta.runId,cohort]))[0].n);
  res.json({managers:result.slice(0,limit),total,nextCursor:result.length>limit?result[limit-1].id:null,runId:meta.runId});
 });
 app.get('/api/capacity',async(req,res)=>res.json(await capacityReport()));
@@ -148,7 +148,7 @@ app.get('/api/leagues/:id',async(req,res)=>{
  const league=(await rows('SELECT * FROM leagues WHERE id=$1',[req.params.id]))[0];
  if(!league)return res.status(404).json({error:'League not found'});
  const meta=await rankingMeta();
- const members=await rows(`SELECT r.payload FROM ranking_rows r WHERE r.run_id=$1 AND r.manager_id IN (SELECT manager_id FROM memberships WHERE league_id=$2) LIMIT 100`,[meta.runId,req.params.id]);
+ const members=await rows(`SELECT r.payload FROM ${rankingTable(meta,'ranking_rows')} r WHERE r.run_id=$1 AND r.manager_id IN (SELECT manager_id FROM memberships WHERE league_id=$2) LIMIT 100`,[meta.runId,req.params.id]);
  res.json({league,members:members.map(m=>m.payload),bracket:(await rows('SELECT raw FROM brackets WHERE league_id=$1',[req.params.id]))[0]?.raw||null});
 });
 app.use((error,req,res,next)=>{console.error(error.message);res.status(error instanceof z.ZodError?400:500).json({error:error instanceof z.ZodError?'Invalid discovery settings':error.message});});

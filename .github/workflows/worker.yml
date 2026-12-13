@@ -31,6 +31,10 @@ jobs:
       # database, which now also holds the worker's history (about 5 GB after the copy). 9 GB on the
       # 16 GB disk leaves room for write-ahead log (up to 4 GB) and a ranking run (Devin, #12).
       CLOUD_SYNC_MAX_MB: '9216'
+      # The site reads the ranking where this worker publishes it (CLOUD.md, Live rankings), so a run
+      # is live when it is published and no copy is loaded into sleeper_rank. Set to '0' to go back
+      # to the copy; the site then serves the last copied run until the sync loads a new one.
+      CLOUD_RANKINGS_LIVE: '1'
       SLEEPER_SPLIT_BUDGET: '1'
       SLEEPER_REQUESTS_PER_MINUTE: '950'
       SLEEPER_DISCOVERY_RPM: '200'

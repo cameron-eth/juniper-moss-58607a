@@ -11,8 +11,8 @@ import {upsertSql} from './cloud-upsert.js';
 import {placeProfile} from './profile-placement.js';
 import {nextDailyIo} from './daily-io.js';
 import {dailyLimits,publishHourUtc,intakeFor} from './schedule.js';
-import {rankingMeta} from './ranking-store.js';
-import {snapshotTables as partitionedSnapshots,isPartitioned,ensureRunPartition,dropRunPartitions,runPartitionExists} from './cloud-snapshots.js';
+import {rankingMeta,dropStaleRuns} from './ranking-store.js';
+import {snapshotTables as partitionedSnapshots,isPartitioned,ensureRunPartition,dropRunPartitions,runPartitionExists,partitionSnapshotTable} from './cloud-snapshots.js';
 const tables={
  managers:['id'],leagues:['id'],memberships:['league_id','roster_id'],games:['id'],
  week_sync:['league_id','week'],weekly_scores:['league_id','week','roster_id'],brackets:['league_id'],
@@ -22,6 +22,10 @@ let remote,initialized=false,busy=false,lastCountsAt=0,leaguesChanged=true,profi
 const snapshotTables=new Set(["ranking_rows","league_ranking_rows","app_state"]);
 const columns=new Map();
 const compact=()=>process.env.CLOUD_SERVING_ONLY==='1';
+// Live rankings (CLOUD.md): the site reads the ranking where this worker publishes it, instead of a
+// copy in the serving schema. The serving copy is then neither loaded nor dropped by the sync.
+const live=()=>process.env.CLOUD_RANKINGS_LIVE==='1';
+const identifier=/^[a-z_][a-z0-9_]{0,62}$/;
 // insertOnly: dependency rows only need to exist, so parents are inserted when missing and otherwise
 // left alone; their own changes arrive through the outbox. See src/cloud-upsert.js.
 async function writeRemote(table,records,{insertOnly=false}={}){
@@ -70,6 +74,7 @@ async function initialize(){
   const exists=await db.query('SELECT 1 FROM pg_trigger WHERE tgname=$1',[table+'_cloud_sync']);
   if(!exists.rows.length)await db.query(`CREATE TRIGGER ${table}_cloud_sync AFTER INSERT OR UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION queue_cloud_sync()`);
  }
+ if(live())await prepareLiveRankings(db);
  const destination=createHash('sha256').update(process.env.SYNC_DATABASE_URL).digest('hex');
  const previous=(await rows("SELECT value FROM app_state WHERE key='sync_destination'"))[0]?.value;
  if(previous!==destination){
@@ -79,6 +84,27 @@ async function initialize(){
   });
  }
  initialized=true;
+}
+// The site's database role reads this worker's ranking tables: per-run partitions (a run is published
+// without locking readers out, src/ranking-store.js), SELECT on the tables it reads, and row policies
+// limiting it to them (app_state: the 'rankings' pointer only). Run on every start; idempotent.
+export async function prepareLiveRankings(db){
+ const reader=process.env.CLOUD_RANKINGS_READER||'sleeper_rank';
+ if(!identifier.test(reader))throw Error('Invalid CLOUD_RANKINGS_READER');
+ for(const table of partitionedSnapshots){
+  if(await isPartitioned(db,table))continue;
+  const started=Date.now(),result=await db.withClient(client=>partitionSnapshotTable(client,table));
+  console.log(`Ranking table ${table} partitioned by run: ${result.rows} rows of run ${result.runId} kept (${Math.round((Date.now()-started)/1000)} s)`);
+ }
+ const schema=(await rows('SELECT current_schema() AS schema'))[0].schema;
+ if(!(await rows('SELECT has_schema_privilege($1,$2,$3) AS ok',[reader,schema,'USAGE']))[0].ok)await db.query(`GRANT USAGE ON SCHEMA ${schema} TO ${reader}`);
+ for(const table of ['ranking_rows','league_ranking_rows','app_state','ranking_activity'])
+  if(!(await rows('SELECT has_table_privilege($1,to_regclass($2),$3) AS ok',[reader,table,'SELECT']))[0].ok)await db.query(`GRANT SELECT ON ${table} TO ${reader}`);
+ for(const [table,rule] of [['ranking_rows','true'],['league_ranking_rows','true'],['app_state',"key='rankings'"]]){
+  if((await rows('SELECT 1 FROM pg_policies WHERE schemaname=current_schema() AND tablename=$1 AND policyname=$2',[table,'live_rankings_read'])).length)continue;
+  await db.query(`CREATE POLICY live_rankings_read ON ${table} FOR SELECT TO ${reader} USING (${rule})`);
+ }
+ return schema;
 }
 // New requests are started a few at a time; every request with a job is checked on each pass, so
 // one request that can never finish no longer hides the ones behind it.
@@ -97,7 +123,7 @@ async function processRequests(){
  if(!tracked.length)return;
  const jobs=await rows('SELECT j.id,j.status,j.created_at,(SELECT max(t.updated_at) FROM tasks t WHERE t.job_id=j.id) AS finished_at FROM jobs j WHERE j.id=ANY($1::text[])',[tracked.map(r=>r.local_job_id)]);
  // Do not finish a request before a ranking snapshot containing its results reaches the cloud.
- const published=(await remote.query("SELECT value FROM app_state WHERE key='rankings'")).rows[0]?.value;
+ const published=live()?await rankingMeta():(await remote.query("SELECT value FROM app_state WHERE key='rankings'")).rows[0]?.value;
  for(const action of lookupActions(tracked,jobs,published)){
   if(action.type==='requeue'){await remote.query("UPDATE lookup_requests SET status='queued',local_job_id=NULL WHERE id=$1 AND local_job_id=$2",[action.request.id,action.request.local_job_id]);continue;}
   if(action.type==='publish'){
@@ -114,10 +140,22 @@ async function processRequests(){
 // into the published run (src/profile-placement.js).
 async function publishProfile(managerId,published){
  if(!managerId||!published?.runId)throw Error('No published ranking run');
+ if(live()){
+  // Into this worker's published run, which the site reads.
+  const db=await database();
+  const records=await placeProfile((sql,args)=>db.query(sql,args),published.runId,managerId,await computeManager(managerId));
+  for(const r of records)await db.query(`INSERT INTO ranking_rows(run_id,cohort,manager_id,ranked,rank,score,games,provisional,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+   ON CONFLICT(run_id,cohort,manager_id) DO UPDATE SET ranked=excluded.ranked,rank=excluded.rank,score=excluded.score,games=excluded.games,provisional=excluded.provisional,payload=excluded.payload`,
+   [r.run_id,r.cohort,r.manager_id,r.ranked,r.rank,r.score,r.games,r.provisional,JSON.stringify(r.payload)]);
+  return;
+ }
  const records=await placeProfile((sql,args)=>remote.query(sql,args),published.runId,managerId,await computeManager(managerId));
  if(records.length)await upsert('ranking_rows',records);
 }
 async function syncLatestRankings(deadline){
+ if(live())return pointAtLiveRankings();
+ // Back to the copy: the site stops reading this worker's tables.
+ await remote.query("DELETE FROM app_state WHERE key='rankings_live'");
  const meta=await rankingMeta();if(!meta.runId)return;
  const published=(await remote.query("SELECT value FROM app_state WHERE key='rankings'")).rows[0]?.value;
  const freshness=m=>Math.max(...['generatedAt','scoreUpdatedAt','lastProfilePublishedAt'].map(k=>Date.parse(m?.[k])||0));
@@ -182,6 +220,20 @@ async function dropUnpublishedRuns(){
  if(dropped.length)console.error('Over storage budget: dropped unpublished ranking runs',dropped.join(', '));
  return dropped;
 }
+// Points the site at this worker's published run, and removes runs it has replaced (the ranking
+// thread publishes inside transactions, where a run can't be detached without blocking readers).
+async function pointAtLiveRankings(){
+ const db=await database(),meta=await rankingMeta();
+ if(!meta.runId)return;
+ const schema=(await rows('SELECT current_schema() AS schema'))[0].schema;
+ const current=(await remote.query("SELECT value FROM app_state WHERE key='rankings_live'")).rows[0]?.value;
+ if(current?.schema!==schema){
+  await upsert('app_state',[{key:'rankings_live',value:{schema,since:new Date().toISOString()}}]);
+  console.log(`Site now reads rankings live from ${schema} (run ${meta.runId})`);
+ }
+ try{await dropStaleRuns(db,meta.runId);}
+ catch(error){console.error('Replaced ranking run kept until next sync:',error.message);}
+}
 async function withRemoteClient(fn){
  const client=await remote.connect();
  try{return await fn(client);}finally{client.release();}
@@ -215,7 +267,7 @@ export async function syncCloud(){
   const budget=Number(process.env.CLOUD_SYNC_MAX_MB||700)*1024*1024;
   let size=await databaseSize();
   if(compact()&&size>budget){
-   try{if((await dropUnpublishedRuns()).length)size=await databaseSize();}
+   try{if((live()?await dropStaleRuns(db,(await rankingMeta()).runId):await dropUnpublishedRuns()).length)size=await databaseSize();}
    catch(error){console.error('Unpublished ranking runs kept:',error.message);}
   }
   if(compact()&&size>budget)throw Error('Cloud sync paused: serving database exceeded its configured storage budget');
@@ -255,7 +307,7 @@ export async function syncCloud(){
   if(Date.now()-lastCountsAt>300000){
    try{
     const state=Object.fromEntries((await remote.query("SELECT key,value FROM app_state WHERE key IN ('rankings','overview')")).rows.map(r=>[r.key,r.value]));
-    const meta=state.rankings,counts=await cloudTotals(state.overview?.counts);
+    const meta=live()?await rankingMeta():state.rankings,counts=await cloudTotals(state.overview?.counts);
     if(compact())counts.games=(await rows('SELECT count(*)::int n FROM games'))[0].n;
     const intake=intakeFor((await rows("SELECT value FROM app_state WHERE key='intake'"))[0]?.value,new Date());
     const schedule={publishHourUtc:publishHourUtc(),dailyLimits:dailyLimits(),today:intake};
