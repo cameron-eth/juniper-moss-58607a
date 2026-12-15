@@ -2,7 +2,7 @@ import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 process.env.DATA_DIR='memory://';
 const {database}=await import('../src/db.js');
-const {backfillScores}=await import('../src/score-backfill.js');
+const {backfillScores,purgeExpiredCache}=await import('../src/score-backfill.js');
 after(async()=>(await database()).close());
 
 const players={p1:{position:'QB',fantasy_positions:['QB'],full_name:'unused'},p2:{position:'RB',fantasy_positions:['RB']},p3:{position:'RB',fantasy_positions:['RB']},retired:null};
@@ -49,4 +49,25 @@ test('without a cached player list only missing scores are filled',async()=>{
  assert.deepEqual(await backfillScores(db),{weeks:1,scored:1,ceilings:0,unfillable:0});
  assert.equal((await scores(db,'M')).length,3);
  assert.equal((await db.query("SELECT count(*)::int n FROM ceiling_backfill_skips WHERE league_id='M'")).rows[0].n,0);
+});
+
+test('expired responses are purged, except the player list and matchups the backfill still needs',async()=>{
+ const db=await database();
+ const put=(path,age)=>db.query(`INSERT INTO api_cache VALUES($1,'[]',now()-$2::interval) ON CONFLICT(path) DO UPDATE SET expires_at=excluded.expires_at`,[path,age]);
+ await db.query(`INSERT INTO leagues(id,name,season,cohort,eligible,raw) VALUES('P','P',2026,'c',true,'{}') ON CONFLICT DO NOTHING`);
+ // Week 1 scored with ceilings, week 2 imported but unscored, week 3 scored without a ceiling,
+ // week 4 without a ceiling but recorded as unfillable.
+ await db.query("INSERT INTO weekly_scores VALUES('P',1,1,'a',10,12),('P',3,1,'a',10,NULL),('P',4,1,'a',10,NULL)");
+ await db.query("INSERT INTO week_sync VALUES('P',1),('P',2),('P',3),('P',4)");
+ await db.query("INSERT INTO ceiling_backfill_skips(league_id,week) VALUES('P',4)");
+ for(const week of [1,2,3,4])await put(`league/P/matchups/${week}`,'3 days');
+ await put('players/nfl','3 days');
+ await put('league/P/users','3 days');
+ await put('league/P/rosters','2 hours');
+ await put('league/P','-1 day');
+ // Also gone: the first test's four responses for league L, all handled by its backfill.
+ assert.equal(await purgeExpiredCache(db,{batch:2}),7);
+ const left=(await db.query("SELECT path FROM api_cache WHERE path LIKE 'league/P%' OR path='players/nfl' ORDER BY path")).rows.map(r=>r.path);
+ assert.deepEqual(left,['league/P','league/P/matchups/2','league/P/matchups/3','league/P/rosters','players/nfl']);
+ assert.equal(await purgeExpiredCache(db),0);
 });

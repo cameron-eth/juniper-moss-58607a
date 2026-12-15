@@ -1,5 +1,5 @@
 import {database,rows} from './db.js';
-import {backfillScores} from './score-backfill.js';
+import {backfillScores,purgeExpiredCache} from './score-backfill.js';
 import {rankingRequest} from './ranking-thread.js';
 let computing=false;
 export const rankingComputationActive=()=>computing;
@@ -15,6 +15,10 @@ export async function compute() {
       const filled=await backfillScores(db);
       if(filled.weeks)console.log(`Score backfill: ${filled.weeks} cached league-weeks read, ${filled.scored} scored, ${filled.ceilings} lineup ceilings filled, ${filled.unfillable} weeks marked unfillable`);
     }catch(error){console.error('Score backfill skipped:',error.message);}
+    try{
+      const purged=await purgeExpiredCache(db);
+      if(purged)console.log(`API cache: ${purged} expired responses deleted`);
+    }catch(error){console.error('API cache purge skipped:',error.message);}
     const summary=await rankingRequest({op:'compute'});
     console.log(`Ranking published: run ${summary.generatedAt} (${summary.algorithmVersion}), ${summary.career} career rows, ${summary.leagues} leagues; peak process memory ${summary.memory.peakRssMb} MB`);
     return summary;
