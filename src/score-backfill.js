@@ -71,3 +71,26 @@ export async function backfillScores(db,{batch=200}={}){
  }
  return done;
 }
+
+// Sleeper responses are cached for a day (src/sleeper.js) and were never deleted, so the cache grew
+// by about 190 MB a day. Once a day after the backfill, responses more than a day past expiry are
+// deleted, a few thousand at a time. Kept: the player list (the backfill's positions) and any
+// matchup response for a week the backfill still needs (imported but unscored, or missing a lineup
+// ceiling that has not been recorded as unfillable).
+export async function purgeExpiredCache(db,{batch=5000,grace='1 day'}={}){
+ let deleted=0;
+ for(;;){
+  const {rows:[{n}]}=await db.query(`WITH gone AS (DELETE FROM api_cache WHERE path IN (
+    SELECT c.path FROM api_cache c WHERE c.expires_at<now()-$2::interval AND c.path<>'players/nfl'
+     AND NOT (c.path LIKE 'league/%/matchups/%' AND EXISTS(
+      SELECT 1 FROM (SELECT split_part(c.path,'/',2) league_id,
+        CASE WHEN split_part(c.path,'/',4)~'^[0-9]{1,3}$' THEN split_part(c.path,'/',4)::int END week) x
+      WHERE (EXISTS(SELECT 1 FROM week_sync w WHERE w.league_id=x.league_id AND w.week=x.week)
+         AND NOT EXISTS(SELECT 1 FROM weekly_scores s WHERE s.league_id=x.league_id AND s.week=x.week))
+       OR (EXISTS(SELECT 1 FROM weekly_scores s WHERE s.league_id=x.league_id AND s.week=x.week AND s.max_points IS NULL)
+         AND NOT EXISTS(SELECT 1 FROM ceiling_backfill_skips k WHERE k.league_id=x.league_id AND k.week=x.week))))
+    LIMIT $1) RETURNING 1) SELECT count(*)::int n FROM gone`,[batch,grace]);
+  deleted+=n;
+  if(n<batch)return deleted;
+ }
+}
