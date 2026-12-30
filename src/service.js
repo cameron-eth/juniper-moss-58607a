@@ -1,6 +1,7 @@
 import {database,rows} from './db.js';
 import {backfillScores,purgeExpiredCache} from './score-backfill.js';
 import {rankingRequest} from './ranking-thread.js';
+import {backfillBrackets} from './bracket-backfill.js';
 let computing=false;
 export const rankingComputationActive=()=>computing;
 // The full ranking. The web process only fills score gaps from cached responses; the ranking thread
@@ -21,6 +22,11 @@ export async function compute() {
     }catch(error){console.error('API cache purge skipped:',error.message);}
     const summary=await rankingRequest({op:'compute'});
     console.log(`Ranking published: run ${summary.generatedAt} (${summary.algorithmVersion}), ${summary.career} career rows, ${summary.leagues} leagues; peak process memory ${summary.memory.peakRssMb} MB`);
+    // After the publish, so it never delays it: the brackets count from the next ranking.
+    try{
+      const brackets=await backfillBrackets(db);
+      if(brackets.leagues)console.log(`Bracket backfill: ${brackets.leagues} excluded leagues asked, ${brackets.stored} brackets stored`);
+    }catch(error){console.error('Bracket backfill skipped:',error.message);}
     return summary;
   } finally {computing=false;}
 }

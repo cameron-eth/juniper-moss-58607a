@@ -3,6 +3,7 @@ import {storeWeeklyScores} from './all-play.js';
 import { randomUUID } from 'node:crypto';
 import { database,rows,putManager,putManagers } from './db.js';
 import { sleeper as sleeperApi,classify,completedRegularWeeks,pairMatchups } from './sleeper.js';
+import {wantsBracket} from './bracket-backfill.js';
 const sleeper=sleeperApi;
 export async function enqueue(db,job,kind,entity,depth,source) {
   const limit=kind==='user'?job.config.maxUsers:job.config.maxLeagues;
@@ -133,6 +134,9 @@ export async function workOne({preferDiscovery=false,preferRefresh=false,lane=nu
             await markLeagueChanged(tx,t.entity);
           });
         }
+      }
+      // Titles are read from the bracket, also in leagues left out of the rating for their format.
+      if(wantsBracket(league)) {
         const bracket=await sleeper(`league/${t.entity}/winners_bracket`,{refresh:job.config.refresh});
         if(Array.isArray(bracket)) await db.query('INSERT INTO brackets VALUES($1,$2) ON CONFLICT(league_id) DO UPDATE SET raw=excluded.raw',[t.entity,JSON.stringify(bracket)]);
       }
